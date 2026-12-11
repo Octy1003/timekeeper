@@ -1,10 +1,14 @@
 package io.github.octy1003.timekeeper
 
 import android.os.SystemClock
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,8 +17,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -27,7 +33,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,20 +41,32 @@ import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-import java.util.Locale
 import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 
 /** Eyeballed from the mockup. Real specs can replace these in one spot. */
 private object CalDims {
@@ -76,100 +93,317 @@ fun CalibrateScreen(modifier: Modifier = Modifier) {
     var showServers by remember { mutableStateOf(false) }
     var showIntervals by remember { mutableStateOf(false) }
     var showZones by remember { mutableStateOf(false) }
-    var clockWidthPx by remember { mutableIntStateOf(0) }
+    var showStratum by remember { mutableStateOf(false) }
+    var showDetails by remember { mutableStateOf(false) }
     val sample = Calibrator.sample
     val density = LocalDensity.current
     val offsetNow = ClockZone.zone().rules.getOffset(TimeSource.now())
-    // every line under the clock is as tall as a line of the second text size; the pill fills it
+    // every line is as tall as a line of the second text size; the pill fills it
     val rowHeight = with(density) { (CalDims.Second * 1.3f).toDp() }
+
+    // The clock's width, measured up front so the very first frame is already right.
+    val measurer = rememberTextMeasurer()
+    val clockWidth = remember(density) {
+        val big = measurer.measure("00:00:00", TextStyle(fontSize = CalDims.Clock, fontFamily = CalMono, fontWeight = FontWeight.SemiBold), maxLines = 1, softWrap = false).size.width
+        val small = measurer.measure(".000", TextStyle(fontSize = CalDims.Second, fontFamily = CalMono, fontWeight = FontWeight.SemiBold), maxLines = 1, softWrap = false).size.width
+        with(density) { (big + small).toDp() }
+    }
 
     Column(
         modifier = modifier.fillMaxSize().padding(horizontal = CalDims.SidePadding),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // the time block, centered on the screen
-        Column {
-            BigClock(Modifier.onSizeChanged { clockWidthPx = it.width })
-            Spacer(Modifier.height(6.dp))
-            // as wide as the clock above, so the .xxx of the offset and the error line up with its milliseconds
-            Row(
-                if (clockWidthPx > 0) Modifier.width(with(density) { clockWidthPx.toDp() }) else Modifier,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top,
-            ) {
-                // left: which server (tap to change) and which zone the clock shows (tap to change)
-                Column(Modifier.weight(1f, fill = false), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(
-                        Modifier
-                            .height(rowHeight)
-                            .clip(RoundedCornerShape(50))
-                            .background(MaterialTheme.colorScheme.primary)
-                            .clickable { showServers = true }
-                            .padding(horizontal = 14.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            Calibrator.server,
-                            fontSize = CalDims.Pill,
-                            fontFamily = CalMono,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Box(
-                        Modifier
-                            .height(rowHeight)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { showZones = true }
-                            .padding(horizontal = 4.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            formatOffset(offsetNow),
-                            fontSize = CalDims.Second,
-                            fontFamily = CalMono,
-                            fontWeight = FontWeight.SemiBold,
-                            color = mutedColor(),
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
+        Column(Modifier.width(clockWidth)) {
+            // row 1: the server (scrolls when it's too long) and its stratum
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                ServerPill(Modifier.weight(1f, fill = false), rowHeight) { showServers = true }
                 Spacer(Modifier.width(12.dp))
-                // right: offset and error, all in the second size (tap either to set how often we measure)
-                Column(horizontalAlignment = Alignment.End, modifier = Modifier.clickable { showIntervals = true }) {
+                Box(
+                    Modifier.height(rowHeight).clip(RoundedCornerShape(12.dp)).clickable { showStratum = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "Stratum ${sample?.stratum?.toString() ?: "–"}",
+                        fontSize = CalDims.Second,
+                        fontFamily = CalMono,
+                        fontWeight = FontWeight.SemiBold,
+                        color = mutedColor(),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            BigClock()
+            Spacer(Modifier.height(6.dp))
+            // rows 2 and 3: zone + interval on the left, the stopwatch in the middle, offset + error on the right
+            Box(Modifier.fillMaxWidth().height(rowHeight * 2)) {
+                Column(Modifier.align(Alignment.CenterStart)) {
+                    val zoneText = formatOffset(offsetNow)
+                    SecondText(zoneText, mutedColor(), rowHeight, Alignment.CenterStart, shrink = zoneText.length > 7) { showZones = true }
+                    SecondText(intervalShort(Calibrator.intervalSec), mutedColor(), rowHeight, Alignment.CenterStart) { showIntervals = true }
+                }
+                Stopwatch(Modifier.align(Alignment.Center))
+                Column(Modifier.align(Alignment.CenterEnd).clip(RoundedCornerShape(12.dp)).clickable { showDetails = true }, horizontalAlignment = Alignment.End) {
                     val (deltaWhole, deltaFrac) = deltaParts(sample)
                     val (errorWhole, errorFrac) = errorParts(sample)
-                    SecondText(deltaWhole + deltaFrac, MaterialTheme.colorScheme.onSurface, rowHeight)
-                    SecondText(errorWhole + errorFrac, mutedColor(), rowHeight)
+                    SecondText(deltaWhole + deltaFrac, MaterialTheme.colorScheme.onSurface, rowHeight, Alignment.CenterEnd)
+                    SecondText(errorWhole + errorFrac, mutedColor(), rowHeight, Alignment.CenterEnd)
                 }
             }
         }
-        Spacer(Modifier.height(28.dp))
-        StatusLine()
+        ProblemLine()
     }
 
     if (showServers) ServerDialog(onDismiss = { showServers = false })
     if (showIntervals) IntervalDialog(onDismiss = { showIntervals = false })
     if (showZones) ClockZoneDialog(onDismiss = { showZones = false })
+    if (showStratum) StratumDialog(sample, onDismiss = { showStratum = false })
+    if (showDetails) DetailsDialog(sample, onDismiss = { showDetails = false })
 }
 
-/** One line of the second text size, right-aligned in a row of the shared height. */
+/** One line of the second text size in a row of the shared height. [onClick] makes it a tap target. */
 @Composable
-private fun SecondText(text: String, color: Color, rowHeight: androidx.compose.ui.unit.Dp) {
-    Box(Modifier.height(rowHeight), contentAlignment = Alignment.CenterEnd) {
+private fun SecondText(
+    text: String,
+    color: Color,
+    rowHeight: Dp,
+    align: Alignment,
+    shrink: Boolean = false,
+    onClick: (() -> Unit)? = null,
+) {
+    Box(
+        Modifier
+            .height(rowHeight)
+            .clip(RoundedCornerShape(12.dp))
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+        contentAlignment = align,
+    ) {
         Text(
             text,
-            fontSize = CalDims.Second,
+            fontSize = if (shrink) CalDims.Second * 0.8f else CalDims.Second,
             fontFamily = CalMono,
             fontWeight = FontWeight.SemiBold,
             color = color,
             maxLines = 1,
             softWrap = false,
         )
+    }
+}
+
+/** The server's name in a pill. It only scrolls (with faded ends) when it doesn't fit. Tap to pick another server. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ServerPill(modifier: Modifier, height: Dp, onClick: () -> Unit) {
+    val host = Calibrator.server
+    val style = TextStyle(fontSize = CalDims.Pill, fontFamily = CalMono, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary)
+    val measurer = rememberTextMeasurer()
+    val textWidth = remember(host) { measurer.measure(host, style, softWrap = false, maxLines = 1).size.width }
+    val padding = 14.dp
+    BoxWithConstraints(
+        modifier
+            .height(height)
+            .clip(RoundedCornerShape(50))
+            .background(MaterialTheme.colorScheme.primary)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        val needed = textWidth + with(LocalDensity.current) { (padding * 2).roundToPx() }
+        if (needed <= constraints.maxWidth) {
+            Text(host, style = style, maxLines = 1, softWrap = false, modifier = Modifier.padding(horizontal = padding))
+        } else {
+            Text(
+                host,
+                style = style,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fadeEdges(padding)
+                    .basicMarquee(iterations = Int.MAX_VALUE, repeatDelayMillis = 0, initialDelayMillis = 0)
+                    .padding(start = padding),
+            )
+        }
+    }
+}
+
+/**
+ * A small stopwatch. One lap is the time until the next measurement. While the next one is only waiting
+ * for the 15 s rule (after a tap, or after switching servers) it lights up and one lap is 15 s.
+ * Tap it to measure now.
+ */
+@Composable
+private fun Stopwatch(modifier: Modifier) {
+    val rate = ViewSettings.dialRefreshMs
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(rate) {
+        if (rate <= 0) {
+            while (true) withFrameMillis { now = SystemClock.elapsedRealtime() }
+        } else {
+            while (true) {
+                now = SystemClock.elapsedRealtime()
+                delay(rate.toLong())
+            }
+        }
+    }
+    val last = Calibrator.lastAt
+    val next = Calibrator.nextPollAt
+    val queued = Calibrator.queued
+    val measuring = Calibrator.measuring
+    val periodMs = when {
+        queued -> Calibrator.MIN_GAP_MS
+        next > 0L && last > 0L -> next - last
+        else -> Calibrator.intervalSec * 1000L
+    }.coerceAtLeast(1L)
+    val fraction = when {
+        measuring -> 1f
+        last == 0L -> 0f
+        else -> ((now - last).toFloat() / periodMs).coerceIn(0f, 1f)
+    }
+    val lit = queued || measuring
+    val color = if (lit) MaterialTheme.colorScheme.primary else mutedColor()
+    val remainingS = if (next > 0L) ((next - now).coerceAtLeast(0L) + 999L) / 1000L else -1L
+    val description = when {
+        measuring -> "Measuring now"
+        remainingS >= 0 -> "Next measurement in $remainingS seconds. Tap to measure now."
+        else -> "Tap to measure now."
+    }
+
+    Box(
+        modifier
+            .size(52.dp)
+            .clip(CircleShape)
+            .clickable { Calibrator.measureNow() }
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.size(44.dp)) {
+            val ringWidth = 3.dp.toPx()
+            val r = size.minDimension / 2f - ringWidth / 2f - 3.dp.toPx()
+            val c = center
+            // the crown on top
+            drawLine(color, Offset(c.x, c.y - r - 1.dp.toPx()), Offset(c.x, c.y - r - 5.dp.toPx()), strokeWidth = ringWidth, cap = StrokeCap.Round)
+            drawCircle(color, radius = r, center = c, style = Stroke(ringWidth))
+            if (fraction > 0f) {
+                // a soft trail behind the hand, brightest next to it
+                val f = fraction.coerceIn(0.02f, 0.999f)
+                rotate(-90f, pivot = c) {
+                    drawArc(
+                        brush = Brush.sweepGradient(0f to color.copy(alpha = 0f), f to color.copy(alpha = 0.4f), 1f to color.copy(alpha = 0.4f), center = c),
+                        startAngle = 0f,
+                        sweepAngle = fraction * 360f,
+                        useCenter = true,
+                        topLeft = Offset(c.x - r + ringWidth, c.y - r + ringWidth),
+                        size = androidx.compose.ui.geometry.Size((r - ringWidth) * 2, (r - ringWidth) * 2),
+                    )
+                }
+            }
+            val angle = Math.toRadians((fraction * 360f - 90f).toDouble())
+            val tip = Offset(c.x + (r * 0.8f * cos(angle)).toFloat(), c.y + (r * 0.8f * sin(angle)).toFloat())
+            drawLine(color, c, tip, strokeWidth = ringWidth, cap = StrokeCap.Round)
+            drawCircle(color, radius = ringWidth * 0.9f, center = c)
+        }
+    }
+}
+
+/** Only shown when something is wrong (offline, server says no...). A normal run shows nothing here. */
+@Composable
+private fun ProblemLine() {
+    val problem = Calibrator.problem ?: return
+    Spacer(Modifier.height(20.dp))
+    Text(
+        problem,
+        fontSize = CalDims.Status,
+        fontFamily = CalMono,
+        color = MaterialTheme.colorScheme.onSurface,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().clickable { Calibrator.measureNow() }.padding(vertical = 4.dp),
+    )
+}
+
+@Composable
+private fun InfoDialog(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurface,
+        title = { Text(title) },
+        text = { Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) { content() } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
+}
+
+@Composable
+private fun Body(text: String) = Text(text, fontSize = 13.sp)
+
+@Composable
+private fun Fact(label: String, value: String, note: String? = null) {
+    Column {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, fontSize = 13.sp, color = mutedColor())
+            Text(value, fontSize = 13.sp, fontFamily = CalMono, fontWeight = FontWeight.Bold)
+        }
+        if (note != null) Text(note, fontSize = 11.sp, color = mutedColor())
+    }
+}
+
+@Composable
+private fun StratumDialog(sample: NtpSample?, onDismiss: () -> Unit) {
+    InfoDialog("Stratum", onDismiss) {
+        Body("The stratum counts the steps between a time server and a real reference clock.")
+        Body("0 is the clock itself (atomic, GPS, radio). 1 is a server wired straight to one. 2 gets its time from a stratum 1, 3 from a 2, and so on. 16 means \"not synchronized\".")
+        Body("A lower number is closer to the source, but not automatically more accurate: the network between you and the server usually matters more.")
+        Spacer(Modifier.height(4.dp))
+        Text(Calibrator.server, fontFamily = CalMono, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        if (sample == null) {
+            Body("No answer from this server yet.")
+        } else {
+            Fact("Stratum", sample.stratum.toString())
+            Fact(
+                "Reference ID", sample.refId.ifEmpty { "–" },
+                if (sample.stratum == 1) "The reference clock this server is wired to." else "The server it gets its time from (an address, or a hash for IPv6).",
+            )
+            Fact("Root delay", ms3(sample.rootDelayNs), "Round trip from this server to the reference clock.")
+            Fact("Root dispersion", ms3(sample.rootDispersionNs), "How uncertain the server's own time is.")
+            Fact("Precision", ms3(sample.precisionNs), "How finely the server's clock ticks.")
+        }
+    }
+}
+
+private val TimeOfDay: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss.SSS", Locale.ROOT).withZone(ZoneOffset.UTC)
+
+private fun utcText(ns: Long): String = TimeOfDay.format(Instant.ofEpochMilli(Math.floorDiv(ns, 1_000_000L)))
+
+private fun signedMs(ns: Long): String {
+    val ms = Math.floorDiv(ns + 500L, 1000L) / 1000.0
+    return String.format(Locale.ROOT, "%+.3f ms", ms)
+}
+
+private fun ms3(ns: Long): String = String.format(Locale.ROOT, "%.3f ms", ns / 1_000_000.0)
+
+@Composable
+private fun DetailsDialog(sample: NtpSample?, onDismiss: () -> Unit) {
+    InfoDialog("How this was measured", onDismiss) {
+        if (sample == null) {
+            Body("No measurement yet. Δt appears after the first answer from the server.")
+            return@InfoDialog
+        }
+        val deltaMs = Math.floorDiv(-sample.offsetNs + 500_000L, 1_000_000L)
+        Body("Δt = t_phone − t_NTP. Plus means your phone is ahead of the server. Your phone shows t_NTP + Δt.")
+        Fact("Δt", String.format(Locale.ROOT, "%+d ms", deltaMs))
+        Fact("Error", "± ${ms3(sample.errorNs)}", "Half the round trip, plus half the server's root delay and its root dispersion.")
+        Spacer(Modifier.height(4.dp))
+        Text("The four timestamps (UTC)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        Fact("T1  phone sends", utcText(sample.t1Ns))
+        Fact("T2  server receives", utcText(sample.t2Ns))
+        Fact("T3  server answers", utcText(sample.t3Ns))
+        Fact("T4  phone receives", utcText(sample.t4Ns))
+        Spacer(Modifier.height(4.dp))
+        Fact("Delay δ", ms3(sample.delayNs), "(T4 − T1) − (T3 − T2): the time spent on the network.")
+        Fact("Offset θ", signedMs(sample.offsetNs), "((T2 − T1) + (T3 − T4)) / 2. NTP counts server minus phone, so Δt = −θ.")
+        Body("T1 and T4 come from your phone's clock, T2 and T3 from the server's.")
     }
 }
 
@@ -204,52 +438,6 @@ private fun BigClock(modifier: Modifier = Modifier) {
             maxLines = 1,
             softWrap = false,
             modifier = Modifier.alignByBaseline(),
-        )
-    }
-}
-
-@Composable
-private fun StatusLine() {
-    var nowElapsed by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            nowElapsed = SystemClock.elapsedRealtime()
-            delay(1000)
-        }
-    }
-    val sample = Calibrator.sample
-    val problem = Calibrator.problem
-    val nextAt = Calibrator.nextPollAt
-
-    val first = if (sample != null) {
-        "${directionText(sample)} · delay ${sample.delayNs / 1_000_000} ms · stratum ${sample.stratum}"
-    } else null
-
-    val retry = if (nextAt > 0L) " · retry in ${spanText(nextAt - nowElapsed)}" else ""
-    val second = when {
-        Calibrator.measuring -> "measuring…"
-        problem != null -> problem + retry
-        sample != null -> {
-            val next = if (nextAt > 0L) " · next in ${spanText(nextAt - nowElapsed)}" else ""
-            "synced ${spanText(nowElapsed - sample.measuredAtElapsedMs)} ago$next · tap to measure now"
-        }
-        else -> "waiting for the first answer…"
-    }
-
-    Column(
-        Modifier.fillMaxWidth().clickable { Calibrator.measureNow() }.padding(vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        if (first != null) {
-            Text(first, fontSize = CalDims.Status, fontFamily = CalMono, color = mutedColor(), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-        }
-        Text(
-            second,
-            fontSize = CalDims.Status,
-            fontFamily = CalMono,
-            color = if (problem != null) MaterialTheme.colorScheme.onSurface else mutedColor(),
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
         )
     }
 }
@@ -409,6 +597,8 @@ private fun ClockZoneDialog(onDismiss: () -> Unit) {
     )
 }
 
+private fun intervalShort(sec: Int): String = if (sec < 60) "$sec s" else "${sec / 60} min"
+
 private fun intervalLabel(sec: Int): String = when (sec) {
     15 -> "15 s  (fastest)"
     64 -> "64 s  (default)"
@@ -430,18 +620,4 @@ private fun errorParts(s: NtpSample?): Pair<String, String> {
     if (s == null) return "±–" to ".–––"
     val ms = (s.errorNs + 500_000L) / 1_000_000L
     return "±${ms / 1000}" to String.format(Locale.ROOT, ".%03d", ms % 1000)
-}
-
-private fun directionText(s: NtpSample): String {
-    val ms = Math.floorDiv(-s.offsetNs + 500_000L, 1_000_000L)
-    return when {
-        ms > 0 -> "phone is ahead"
-        ms < 0 -> "phone is behind"
-        else -> "phone is in sync"
-    }
-}
-
-private fun spanText(ms: Long): String {
-    val s = (ms.coerceAtLeast(0L) + 500L) / 1000L
-    return if (s < 60) "$s s" else "${s / 60} min ${s % 60} s"
 }

@@ -61,6 +61,12 @@ object Calibrator {
     /** SystemClock.elapsedRealtime() of the next planned measurement, or 0 when nothing is planned. */
     var nextPollAt by mutableLongStateOf(0L)
         private set
+    /** SystemClock.elapsedRealtime() of our last request to the current server, or 0 if there was none. */
+    var lastAt by mutableLongStateOf(0L)
+        private set
+    /** True while the next measurement has been pulled forward and only waits for the 15 s rule. */
+    var queued by mutableStateOf(false)
+        private set
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val wake = Channel<Unit>(Channel.CONFLATED)
@@ -81,6 +87,9 @@ object Calibrator {
 
     fun start() {
         if (job?.isActive == true) return
+        // opening the app measures right away, unless we asked this server less than 15 s ago
+        val last = lastRequestAt[server]
+        if (!paused && (last == null || SystemClock.elapsedRealtime() - last >= MIN_GAP_MS)) pollRequested = true
         job = scope.launch { pollLoop() }
     }
 
@@ -137,13 +146,18 @@ object Calibrator {
                 val now = SystemClock.elapsedRealtime()
                 val last = lastRequestAt[host]
                 val earliest = if (last == null) 0L else last + MIN_GAP_MS
+                // a server we have no answer from yet is measured as soon as the 15 s rule allows
+                val pulledForward = pollRequested || (sample == null && failures == 0)
                 val due = when {
+                    paused && !pollRequested -> NEVER
                     pollRequested -> earliest
-                    paused -> NEVER
                     last == null -> 0L
+                    pulledForward -> earliest
                     else -> last + spacingMs()
                 }
                 nextPollAt = if (due == NEVER) 0L else due
+                lastAt = last ?: 0L
+                queued = due != NEVER && pulledForward && last != null && due > now
 
                 if (due == NEVER) {
                     wake.receive()
@@ -166,7 +180,9 @@ object Calibrator {
 
     private suspend fun measure(host: String) {
         measuring = true
+        queued = false
         lastRequestAt[host] = SystemClock.elapsedRealtime()
+        lastAt = lastRequestAt[host] ?: 0L
         try {
             val result = withContext(Dispatchers.IO) {
                 NtpClient.query(host, nowElapsedMs = { SystemClock.elapsedRealtime() })

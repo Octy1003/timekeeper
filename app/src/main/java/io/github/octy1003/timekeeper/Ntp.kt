@@ -15,6 +15,17 @@ data class NtpSample(
     /** +/- bound on the offset (half the delay plus the server's own uncertainty) */
     val errorNs: Long,
     val stratum: Int,
+    /** the four timestamps of the exchange, unix time in ns: phone sent, server got it, server answered, phone got it */
+    val t1Ns: Long,
+    val t2Ns: Long,
+    val t3Ns: Long,
+    val t4Ns: Long,
+    /** stratum 1: a short code for the clock (GPS, PTB...); higher: the address of the server it syncs from */
+    val refId: String,
+    val rootDelayNs: Long,
+    val rootDispersionNs: Long,
+    /** how finely the server's own clock ticks */
+    val precisionNs: Long,
     /** SystemClock.elapsedRealtime() when the answer arrived */
     val measuredAtElapsedMs: Long,
 )
@@ -77,7 +88,19 @@ object NtpClient {
             val rootDispersionNs = fixed1616ToNs(readU32(response, 8))
             val errorNs = delayNs / 2 + rootDelayNs / 2 + rootDispersionNs
 
-            NtpSample(host, offsetNs, delayNs, errorNs, stratum, arrivedElapsedMs)
+            val refId = if (stratum == 1) {
+                String(response, 12, 4, Charsets.US_ASCII).trimEnd('\u0000', ' ').filter { it.code in 32..126 }
+            } else {
+                (12 until 16).joinToString(".") { (response[it].toInt() and 0xFF).toString() }
+            }
+            val precisionNs = (1e9 * Math.pow(2.0, response[3].toDouble())).toLong()
+
+            NtpSample(
+                host, offsetNs, delayNs, errorNs, stratum,
+                t1Ns, t2Ns, t3Ns, t4Ns,
+                refId, rootDelayNs, rootDispersionNs, precisionNs,
+                arrivedElapsedMs,
+            )
         }
     }
 

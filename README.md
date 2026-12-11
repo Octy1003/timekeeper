@@ -22,8 +22,10 @@ An Android app in Jetpack Compose. Mint on black by default, with Material You a
 
 **Calibrate**
 - Measures your phone's clock against an NTP server (PTB, Germany's national time institute, by default)
-- Big clock with milliseconds (tap the UTC offset under it to show another timezone), the offset (positive means the phone is ahead) and the estimated error, in a centered block with the milliseconds lined up
-- Tap the server name to pick another one or type your own; tap the numbers to choose how often to measure
+- Big server clock with milliseconds. Under it: the zone it shows (tap to change), the offset Δt (positive means the phone is ahead of the server) and its error
+- Tap the server name to pick another one (long names scroll), **Stratum** for an explanation of what it means and details about the server, or the numbers for the four NTP timestamps, the delay and how Δt is calculated
+- A small **stopwatch** counts down to the next measurement and shows the refresh interval next to it (tap the interval to change it). Tap the stopwatch to measure now. It lights up while a measurement is only waiting for the 15 s rule
+- Measures when the app opens, unless the server was asked less than 15 s ago
 - Polite by design: never more than one request per server every 15 s, measures only while the app is open, and backs off after errors or when a server says to slow down
 
 **About, appearance and custom values**

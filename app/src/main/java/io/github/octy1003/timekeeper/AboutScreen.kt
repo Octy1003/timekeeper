@@ -248,6 +248,19 @@ private fun AppearancePage(modifier: Modifier, onBack: () -> Unit) {
         SwitchRow("World map", "Day and night, with your places. Tap it to cycle the place labels.", ViewSettings.showMap) {
             ViewSettings.selectShowMap(it)
         }
+
+        SectionTitle("Calibrate stopwatch")
+        Text(
+            "How often the little stopwatch redraws. Faster is smoother, slower saves a little battery.",
+            fontSize = 12.sp,
+            fontFamily = AboutMono,
+            color = mutedText(),
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(0 to "Frame", 100 to "0.1 s", 500 to "0.5 s", 1000 to "1 s", 5000 to "5 s").forEach { (ms, label) ->
+                ModePill(label, ViewSettings.dialRefreshMs == ms, true, { ViewSettings.selectDialRefreshMs(ms) }, Modifier.weight(1f))
+            }
+        }
     }
 
     when (picking) {

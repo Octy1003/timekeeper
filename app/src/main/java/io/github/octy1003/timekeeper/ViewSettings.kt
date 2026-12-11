@@ -16,6 +16,9 @@ object ViewSettings {
         private set
     var showUtcCard by mutableStateOf(true)
         private set
+    /** How often the Calibrate stopwatch redraws, in ms. 0 means every frame. */
+    var dialRefreshMs by mutableIntStateOf(100)
+        private set
     private var placeIndex by mutableIntStateOf(PlaceDisplay.Dots.ordinal)
 
     val placeDisplay: PlaceDisplay get() = PlaceDisplay.entries[placeIndex.coerceIn(0, PlaceDisplay.entries.size - 1)]
@@ -29,6 +32,7 @@ object ViewSettings {
         showMap = p.getBoolean("showMap", true)
         showUtcCard = p.getBoolean("showUtcCard", true)
         placeIndex = p.getInt("placeDisplay", PlaceDisplay.Dots.ordinal)
+        dialRefreshMs = p.getInt("dialRefreshMs", 100)
     }
 
     fun selectShowMap(value: Boolean) {
@@ -39,6 +43,11 @@ object ViewSettings {
     fun selectShowUtcCard(value: Boolean) {
         showUtcCard = value
         prefs?.edit()?.putBoolean("showUtcCard", value)?.apply()
+    }
+
+    fun selectDialRefreshMs(value: Int) {
+        dialRefreshMs = value
+        prefs?.edit()?.putInt("dialRefreshMs", value)?.apply()
     }
 
     /** Hidden -> Dots -> Names -> Hidden... */

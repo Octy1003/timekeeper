@@ -313,7 +313,7 @@ private fun clockText(now: Instant, zone: ZoneId): AnnotatedString {
 }
 
 /** Fades the left and right edges of a row, like in the mockup's city ticker. */
-private fun Modifier.fadeEdges(fade: Dp = 24.dp): Modifier = this
+internal fun Modifier.fadeEdges(fade: Dp = 24.dp): Modifier = this
     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
     .drawWithContent {
         drawContent()
