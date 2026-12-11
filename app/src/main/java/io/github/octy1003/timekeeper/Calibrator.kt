@@ -75,6 +75,7 @@ object Calibrator {
     private var failures = 0
     private var paused = false
     private var pollRequested = false
+    private var held = false
     private var prefs: SharedPreferences? = null
 
     fun init(context: Context) {
@@ -96,6 +97,12 @@ object Calibrator {
     fun stop() {
         job?.cancel()
         job = null
+    }
+
+    /** Pauses all measuring (the film view uses this so Δt stays put). Releasing resumes the normal schedule. */
+    fun hold(value: Boolean) {
+        held = value
+        wake.trySend(Unit)
     }
 
     /** "Measure now". Still waits if this server was asked less than 15 s ago. */
@@ -149,6 +156,7 @@ object Calibrator {
                 // a server we have no answer from yet is measured as soon as the 15 s rule allows
                 val pulledForward = pollRequested || (sample == null && failures == 0)
                 val due = when {
+                    held -> NEVER
                     paused && !pollRequested -> NEVER
                     pollRequested -> earliest
                     last == null -> 0L

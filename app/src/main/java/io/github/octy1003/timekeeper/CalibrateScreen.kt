@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -31,6 +32,7 @@ import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -42,12 +44,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -59,6 +60,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.ZoneOffset
@@ -95,6 +98,7 @@ fun CalibrateScreen(modifier: Modifier = Modifier) {
     var showZones by remember { mutableStateOf(false) }
     var showStratum by remember { mutableStateOf(false) }
     var showDetails by remember { mutableStateOf(false) }
+    var showFilm by remember { mutableStateOf(false) }
     val sample = Calibrator.sample
     val density = LocalDensity.current
     val offsetNow = ClockZone.zone().rules.getOffset(TimeSource.now())
@@ -102,10 +106,12 @@ fun CalibrateScreen(modifier: Modifier = Modifier) {
     val rowHeight = with(density) { (CalDims.Second * 1.3f).toDp() }
 
     // The clock's width, measured up front so the very first frame is already right.
+    // (Text() adds the theme's letter spacing, so the measuring has to as well)
     val measurer = rememberTextMeasurer()
-    val clockWidth = remember(density) {
-        val big = measurer.measure("00:00:00", TextStyle(fontSize = CalDims.Clock, fontFamily = CalMono, fontWeight = FontWeight.SemiBold), maxLines = 1, softWrap = false).size.width
-        val small = measurer.measure(".000", TextStyle(fontSize = CalDims.Second, fontFamily = CalMono, fontWeight = FontWeight.SemiBold), maxLines = 1, softWrap = false).size.width
+    val baseStyle = LocalTextStyle.current
+    val clockWidth = remember(density, baseStyle) {
+        val big = measurer.measure("00:00:00", baseStyle.merge(TextStyle(fontSize = CalDims.Clock, fontFamily = CalMono, fontWeight = FontWeight.SemiBold)), maxLines = 1, softWrap = false).size.width
+        val small = measurer.measure(".000", baseStyle.merge(TextStyle(fontSize = CalDims.Second, fontFamily = CalMono, fontWeight = FontWeight.SemiBold)), maxLines = 1, softWrap = false).size.width
         with(density) { (big + small).toDp() }
     }
 
@@ -135,7 +141,7 @@ fun CalibrateScreen(modifier: Modifier = Modifier) {
                 }
             }
             Spacer(Modifier.height(6.dp))
-            BigClock()
+            BigClock(onMillisClick = { showFilm = true })
             Spacer(Modifier.height(6.dp))
             // rows 2 and 3: zone + interval on the left, the stopwatch in the middle, offset + error on the right
             Box(Modifier.fillMaxWidth().height(rowHeight * 2)) {
@@ -161,6 +167,7 @@ fun CalibrateScreen(modifier: Modifier = Modifier) {
     if (showZones) ClockZoneDialog(onDismiss = { showZones = false })
     if (showStratum) StratumDialog(sample, onDismiss = { showStratum = false })
     if (showDetails) DetailsDialog(sample, onDismiss = { showDetails = false })
+    if (showFilm) FilmDialog(sample, onDismiss = { showFilm = false })
 }
 
 /** One line of the second text size in a row of the shared height. [onClick] makes it a tap target. */
@@ -279,30 +286,13 @@ private fun Stopwatch(modifier: Modifier) {
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.size(44.dp)) {
-            val ringWidth = 3.dp.toPx()
-            val r = size.minDimension / 2f - ringWidth / 2f - 3.dp.toPx()
+            val w = 3.dp.toPx()
+            val r = size.minDimension / 2f - w / 2f
             val c = center
-            // the crown on top
-            drawLine(color, Offset(c.x, c.y - r - 1.dp.toPx()), Offset(c.x, c.y - r - 5.dp.toPx()), strokeWidth = ringWidth, cap = StrokeCap.Round)
-            drawCircle(color, radius = r, center = c, style = Stroke(ringWidth))
-            if (fraction > 0f) {
-                // a soft trail behind the hand, brightest next to it
-                val f = fraction.coerceIn(0.02f, 0.999f)
-                rotate(-90f, pivot = c) {
-                    drawArc(
-                        brush = Brush.sweepGradient(0f to color.copy(alpha = 0f), f to color.copy(alpha = 0.4f), 1f to color.copy(alpha = 0.4f), center = c),
-                        startAngle = 0f,
-                        sweepAngle = fraction * 360f,
-                        useCenter = true,
-                        topLeft = Offset(c.x - r + ringWidth, c.y - r + ringWidth),
-                        size = androidx.compose.ui.geometry.Size((r - ringWidth) * 2, (r - ringWidth) * 2),
-                    )
-                }
-            }
+            drawCircle(color, radius = r, center = c, style = Stroke(w))
             val angle = Math.toRadians((fraction * 360f - 90f).toDouble())
-            val tip = Offset(c.x + (r * 0.8f * cos(angle)).toFloat(), c.y + (r * 0.8f * sin(angle)).toFloat())
-            drawLine(color, c, tip, strokeWidth = ringWidth, cap = StrokeCap.Round)
-            drawCircle(color, radius = ringWidth * 0.9f, center = c)
+            val tip = Offset(c.x + (r * 0.85f * cos(angle)).toFloat(), c.y + (r * 0.85f * sin(angle)).toFloat())
+            drawLine(color, c, tip, strokeWidth = w, cap = StrokeCap.Round)
         }
     }
 }
@@ -346,6 +336,83 @@ private fun Fact(label: String, value: String, note: String? = null) {
             Text(value, fontSize = 13.sp, fontFamily = CalMono, fontWeight = FontWeight.Bold)
         }
         if (note != null) Text(note, fontSize = 11.sp, color = mutedColor())
+    }
+}
+
+/**
+ * Full-screen seconds for filming: put a high-speed camera between this and a watch.
+ * Measuring is paused while it's open, so the offset (and with it Δt) stays fixed. The clock keeps running.
+ */
+@Composable
+private fun FilmDialog(sample: NtpSample?, onDismiss: () -> Unit) {
+    val view = LocalView.current
+    DisposableEffect(Unit) {
+        view.keepScreenOn = true
+        Calibrator.hold(true)
+        onDispose {
+            view.keepScreenOn = false
+            Calibrator.hold(false)
+        }
+    }
+    var ms by remember { mutableLongStateOf(TimeSource.nowMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) withFrameMillis { ms = TimeSource.nowMillis() }
+    }
+    val zone = ClockZone.zone()
+    val offsetSec = zone.rules.getOffset(Instant.ofEpochMilli(ms)).totalSeconds
+    val secondOfDay = Math.floorMod(Math.floorDiv(ms, 1000L) + offsetSec, 86_400L).toInt()
+    val milli = Math.floorMod(ms, 1000L).toInt()
+    val hm = String.format(Locale.ROOT, "%02d:%02d", secondOfDay / 3600, secondOfDay % 3600 / 60)
+    val sec = String.format(Locale.ROOT, "%02d.%03d", secondOfDay % 60, milli)
+    val (deltaWhole, deltaFrac) = deltaParts(sample)
+    val (errorWhole, errorFrac) = errorParts(sample)
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        val measurer = rememberTextMeasurer()
+        val density = LocalDensity.current
+        val probe = TextStyle(fontSize = 100.sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp)
+        val probeWidth = remember { measurer.measure("00.000", probe, maxLines = 1, softWrap = false).size.width }
+        BoxWithConstraints(
+            Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.surface)
+                .clickable(onClick = onDismiss)
+                .padding(16.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            // as big as fits: limited by the width upright, by the height sideways
+            val byWidth = 100f * (constraints.maxWidth * 0.96f) / probeWidth
+            val byHeight = with(density) { (constraints.maxHeight * 0.34f).toSp().value }
+            val main = minOf(byWidth, byHeight)
+            val small = (main * 0.382f).sp
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    "$hm  ${formatOffset(zone.rules.getOffset(Instant.ofEpochMilli(ms)))}",
+                    fontSize = small, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor(),
+                    maxLines = 1, softWrap = false, style = LocalTextStyle.current.copy(letterSpacing = 0.sp),
+                )
+                Text(
+                    sec,
+                    fontSize = main.sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, softWrap = false, style = LocalTextStyle.current.copy(letterSpacing = 0.sp),
+                )
+                Text(
+                    "Δt $deltaWhole$deltaFrac",
+                    fontSize = small, fontFamily = CalMono, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, softWrap = false, style = LocalTextStyle.current.copy(letterSpacing = 0.sp),
+                )
+                Text(
+                    "$errorWhole$errorFrac",
+                    fontSize = small, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor(),
+                    maxLines = 1, softWrap = false, style = LocalTextStyle.current.copy(letterSpacing = 0.sp),
+                )
+                Spacer(Modifier.height(12.dp))
+                Text("Tap to close · measuring is paused", fontSize = 12.sp, fontFamily = CalMono, color = mutedColor())
+            }
+        }
     }
 }
 
@@ -409,7 +476,7 @@ private fun DetailsDialog(sample: NtpSample?, onDismiss: () -> Unit) {
 
 /** Server time with milliseconds. Redraws every frame from local math only, so it costs no network. */
 @Composable
-private fun BigClock(modifier: Modifier = Modifier) {
+private fun BigClock(modifier: Modifier = Modifier, onMillisClick: () -> Unit = {}) {
     var ms by remember { mutableLongStateOf(TimeSource.nowMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -437,7 +504,7 @@ private fun BigClock(modifier: Modifier = Modifier) {
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             softWrap = false,
-            modifier = Modifier.alignByBaseline(),
+            modifier = Modifier.alignByBaseline().clip(RoundedCornerShape(8.dp)).clickable(onClick = onMillisClick),
         )
     }
 }
