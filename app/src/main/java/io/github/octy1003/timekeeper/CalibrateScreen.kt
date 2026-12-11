@@ -32,6 +32,7 @@ import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,6 +57,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -115,51 +117,62 @@ fun CalibrateScreen(modifier: Modifier = Modifier) {
         with(density) { (big + small).toDp() }
     }
 
-    Column(
-        modifier = modifier.fillMaxSize().padding(horizontal = CalDims.SidePadding),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Column(Modifier.width(clockWidth)) {
-            // row 1: the server (scrolls when it's too long) and its stratum
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                ServerPill(Modifier.weight(1f, fill = false), rowHeight) { showServers = true }
-                Spacer(Modifier.width(12.dp))
-                Box(
-                    Modifier.height(rowHeight).clip(RoundedCornerShape(12.dp)).clickable { showStratum = true },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        "Stratum ${sample?.stratum?.toString() ?: "–"}",
-                        fontSize = CalDims.Second,
-                        fontFamily = CalMono,
-                        fontWeight = FontWeight.SemiBold,
-                        color = mutedColor(),
-                        maxLines = 1,
-                        softWrap = false,
-                    )
+    // Sideways there is room to spare, so the whole block grows (at most by the golden ratio).
+    // Scaling the density scales every dp and sp in it by the same factor.
+    val landscape = isLandscape()
+    BoxWithConstraints(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val naturalHeight = rowHeight * 3 + 12.dp + with(density) { (CalDims.Clock * 1.4f).toDp() } + 48.dp
+        val scale = if (landscape) {
+            minOf(1.618f, maxHeight / naturalHeight, maxWidth / (clockWidth + CalDims.SidePadding * 2)).coerceAtLeast(1f)
+        } else 1f
+        CompositionLocalProvider(LocalDensity provides Density(density.density * scale, density.fontScale)) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(horizontal = CalDims.SidePadding),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Column(Modifier.width(clockWidth)) {
+                    // row 1: the server (scrolls when it's too long) and its stratum
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        ServerPill(Modifier.weight(1f, fill = false), rowHeight) { showServers = true }
+                        Spacer(Modifier.width(12.dp))
+                        Box(
+                            Modifier.height(rowHeight).clip(RoundedCornerShape(12.dp)).clickable { showStratum = true },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "Stratum ${sample?.stratum?.toString() ?: "–"}",
+                                fontSize = CalDims.Second,
+                                fontFamily = CalMono,
+                                fontWeight = FontWeight.SemiBold,
+                                color = mutedColor(),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    BigClock(onMillisClick = { showFilm = true })
+                    Spacer(Modifier.height(6.dp))
+                    // rows 2 and 3: zone + interval on the left, the stopwatch in the middle, offset + error on the right
+                    Box(Modifier.fillMaxWidth().height(rowHeight * 2)) {
+                        Column(Modifier.align(Alignment.CenterStart)) {
+                            val zoneText = formatOffset(offsetNow)
+                            SecondText(zoneText, mutedColor(), rowHeight, Alignment.CenterStart, shrink = zoneText.length > 7) { showZones = true }
+                            SecondText(intervalShort(Calibrator.intervalSec), mutedColor(), rowHeight, Alignment.CenterStart) { showIntervals = true }
+                        }
+                        Stopwatch(Modifier.align(Alignment.Center))
+                        Column(Modifier.align(Alignment.CenterEnd).clip(RoundedCornerShape(12.dp)).clickable { showDetails = true }, horizontalAlignment = Alignment.End) {
+                            val (deltaWhole, deltaFrac) = deltaParts(sample)
+                            val (errorWhole, errorFrac) = errorParts(sample)
+                            SecondText(deltaWhole + deltaFrac, MaterialTheme.colorScheme.onSurface, rowHeight, Alignment.CenterEnd)
+                            SecondText(errorWhole + errorFrac, mutedColor(), rowHeight, Alignment.CenterEnd)
+                        }
+                    }
                 }
-            }
-            Spacer(Modifier.height(6.dp))
-            BigClock(onMillisClick = { showFilm = true })
-            Spacer(Modifier.height(6.dp))
-            // rows 2 and 3: zone + interval on the left, the stopwatch in the middle, offset + error on the right
-            Box(Modifier.fillMaxWidth().height(rowHeight * 2)) {
-                Column(Modifier.align(Alignment.CenterStart)) {
-                    val zoneText = formatOffset(offsetNow)
-                    SecondText(zoneText, mutedColor(), rowHeight, Alignment.CenterStart, shrink = zoneText.length > 7) { showZones = true }
-                    SecondText(intervalShort(Calibrator.intervalSec), mutedColor(), rowHeight, Alignment.CenterStart) { showIntervals = true }
-                }
-                Stopwatch(Modifier.align(Alignment.Center))
-                Column(Modifier.align(Alignment.CenterEnd).clip(RoundedCornerShape(12.dp)).clickable { showDetails = true }, horizontalAlignment = Alignment.End) {
-                    val (deltaWhole, deltaFrac) = deltaParts(sample)
-                    val (errorWhole, errorFrac) = errorParts(sample)
-                    SecondText(deltaWhole + deltaFrac, MaterialTheme.colorScheme.onSurface, rowHeight, Alignment.CenterEnd)
-                    SecondText(errorWhole + errorFrac, mutedColor(), rowHeight, Alignment.CenterEnd)
-                }
+                ProblemLine()
             }
         }
-        ProblemLine()
     }
 
     if (showServers) ServerDialog(onDismiss = { showServers = false })
@@ -286,12 +299,13 @@ private fun Stopwatch(modifier: Modifier) {
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.size(44.dp)) {
-            val w = 3.dp.toPx()
+            val w = size.minDimension * 0.105f // about the proportions of the app icon
             val r = size.minDimension / 2f - w / 2f
             val c = center
             drawCircle(color, radius = r, center = c, style = Stroke(w))
             val angle = Math.toRadians((fraction * 360f - 90f).toDouble())
-            val tip = Offset(c.x + (r * 0.85f * cos(angle)).toFloat(), c.y + (r * 0.85f * sin(angle)).toFloat())
+            // short enough that the hand never touches the ring
+            val tip = Offset(c.x + (r * 0.58f * cos(angle)).toFloat(), c.y + (r * 0.58f * sin(angle)).toFloat())
             drawLine(color, c, tip, strokeWidth = w, cap = StrokeCap.Round)
         }
     }
@@ -364,7 +378,6 @@ private fun FilmDialog(sample: NtpSample?, onDismiss: () -> Unit) {
     val milli = Math.floorMod(ms, 1000L).toInt()
     val hm = String.format(Locale.ROOT, "%02d:%02d", secondOfDay / 3600, secondOfDay % 3600 / 60)
     val sec = String.format(Locale.ROOT, "%02d.%03d", secondOfDay % 60, milli)
-    val (deltaWhole, deltaFrac) = deltaParts(sample)
     val (errorWhole, errorFrac) = errorParts(sample)
 
     Dialog(
@@ -397,11 +410,6 @@ private fun FilmDialog(sample: NtpSample?, onDismiss: () -> Unit) {
                 Text(
                     sec,
                     fontSize = main.sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold,
-                    maxLines = 1, softWrap = false, style = LocalTextStyle.current.copy(letterSpacing = 0.sp),
-                )
-                Text(
-                    "Δt $deltaWhole$deltaFrac",
-                    fontSize = small, fontFamily = CalMono, fontWeight = FontWeight.SemiBold,
                     maxLines = 1, softWrap = false, style = LocalTextStyle.current.copy(letterSpacing = 0.sp),
                 )
                 Text(
