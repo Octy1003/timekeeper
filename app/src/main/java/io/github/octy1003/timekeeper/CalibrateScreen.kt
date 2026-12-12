@@ -316,7 +316,7 @@ private fun Stopwatch(modifier: Modifier) {
                 onClick = { Calibrator.measureNow() },
                 onLongClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    Calibrator.setAutoPaused(!Calibrator.autoPaused)
+                    Calibrator.selectAutoPaused(!Calibrator.autoPaused)
                 },
             )
             .semantics { contentDescription = description },
@@ -655,7 +655,7 @@ private fun IntervalDialog(onDismiss: () -> Unit) {
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable { Calibrator.setAutoPaused(!Calibrator.autoPaused) }
+                        .clickable { Calibrator.selectAutoPaused(!Calibrator.autoPaused) }
                         .padding(vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

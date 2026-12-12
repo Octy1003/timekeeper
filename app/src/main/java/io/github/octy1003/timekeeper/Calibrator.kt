@@ -123,7 +123,7 @@ object Calibrator {
         }
     }
 
-    fun setAutoPaused(value: Boolean) {
+    fun selectAutoPaused(value: Boolean) {
         autoPaused = value
         prefs?.edit()?.putBoolean("autoPaused", value)?.apply()
         wake.trySend(Unit)
