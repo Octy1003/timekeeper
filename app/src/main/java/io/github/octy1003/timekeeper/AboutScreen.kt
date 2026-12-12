@@ -323,6 +323,13 @@ private fun CustomValuesPage(modifier: Modifier, onBack: () -> Unit) {
             }
         }
         ModePill("Add location", false, true, { addingLocation = true }, Modifier.fillMaxWidth())
+
+        SectionTitle("Measuring")
+        SwitchRow(
+            "Allow a 15 s interval",
+            "Adds the fastest option to the interval list. It is the minimum the standard allows, so use it for short sessions.",
+            Calibrator.allowFast,
+        ) { Calibrator.selectAllowFast(it) }
     }
     if (addingLocation) AddLocationDialog(onDismiss = { addingLocation = false })
 }

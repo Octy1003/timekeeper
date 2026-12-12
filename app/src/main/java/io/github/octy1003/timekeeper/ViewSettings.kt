@@ -19,6 +19,9 @@ object ViewSettings {
     /** How often the Calibrate stopwatch redraws, in ms. 0 means every frame. */
     var dialRefreshMs by mutableIntStateOf(100)
         private set
+    /** While paused, the Calibrate screen shows the time since the last sync instead of the word "Paused". */
+    var pausedShowsAge by mutableStateOf(false)
+        private set
     private var placeIndex by mutableIntStateOf(PlaceDisplay.Dots.ordinal)
 
     val placeDisplay: PlaceDisplay get() = PlaceDisplay.entries[placeIndex.coerceIn(0, PlaceDisplay.entries.size - 1)]
@@ -33,6 +36,7 @@ object ViewSettings {
         showUtcCard = p.getBoolean("showUtcCard", true)
         placeIndex = p.getInt("placeDisplay", PlaceDisplay.Dots.ordinal)
         dialRefreshMs = p.getInt("dialRefreshMs", 100)
+        pausedShowsAge = p.getBoolean("pausedShowsAge", false)
     }
 
     fun selectShowMap(value: Boolean) {
@@ -43,6 +47,11 @@ object ViewSettings {
     fun selectShowUtcCard(value: Boolean) {
         showUtcCard = value
         prefs?.edit()?.putBoolean("showUtcCard", value)?.apply()
+    }
+
+    fun selectPausedShowsAge(value: Boolean) {
+        pausedShowsAge = value
+        prefs?.edit()?.putBoolean("pausedShowsAge", value)?.apply()
     }
 
     fun selectDialRefreshMs(value: Int) {

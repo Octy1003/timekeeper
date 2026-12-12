@@ -111,6 +111,22 @@ fun CalibrateScreen(modifier: Modifier = Modifier) {
     var showFilm by rememberSaveable { mutableStateOf(false) }
     val sample = Calibrator.sample
     val density = LocalDensity.current
+    // under the zone: the interval, or while paused the word "Paused" (or, if chosen, the time since the last sync)
+    val showAge = Calibrator.autoPaused && ViewSettings.pausedShowsAge && sample != null
+    var tick by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    if (showAge) {
+        LaunchedEffect(Unit) {
+            while (true) {
+                tick = SystemClock.elapsedRealtime()
+                delay(1000)
+            }
+        }
+    }
+    val intervalText = when {
+        showAge && sample != null -> ageText(tick - sample.measuredAtElapsedMs)
+        Calibrator.autoPaused -> "Paused"
+        else -> intervalShort(Calibrator.intervalSec)
+    }
     val offsetNow = ClockZone.zone().rules.getOffset(TimeSource.now())
     // every line is as tall as a line of the second text size; the pill fills it
     val rowHeight = with(density) { (CalDims.Second * 1.3f).toDp() }
@@ -167,7 +183,7 @@ fun CalibrateScreen(modifier: Modifier = Modifier) {
                         Column(Modifier.align(Alignment.CenterStart)) {
                             val zoneText = formatOffset(offsetNow)
                             SecondText(zoneText, mutedColor(), rowHeight, Alignment.CenterStart, shrink = zoneText.length > 7) { showZones = true }
-                            SecondText(if (Calibrator.autoPaused) "Paused" else intervalShort(Calibrator.intervalSec), mutedColor(), rowHeight, Alignment.CenterStart) { showIntervals = true }
+                            SecondText(intervalText, mutedColor(), rowHeight, Alignment.CenterStart) { showIntervals = true }
                         }
                         Stopwatch(Modifier.align(Alignment.Center))
                         Column(Modifier.align(Alignment.CenterEnd).clip(RoundedCornerShape(12.dp)).clickable { showDetails = true }, horizontalAlignment = Alignment.End) {
@@ -407,6 +423,8 @@ private fun FilmDialog(sample: NtpSample?, onDismiss: () -> Unit) {
     val hm = String.format(Locale.ROOT, "%02d:%02d", secondOfDay / 3600, secondOfDay % 3600 / 60)
     val sec = String.format(Locale.ROOT, "%02d.%03d", secondOfDay % 60, milli)
     val (errorWhole, errorFrac) = errorParts(sample)
+    val ageLabel = if (sample == null) "not synced" else ageText(elapsed - sample.measuredAtElapsedMs) + " ago"
+    val topLine = "$hm  ${formatOffset(zone.rules.getOffset(Instant.ofEpochMilli(ms)))}  $ageLabel"
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -416,6 +434,7 @@ private fun FilmDialog(sample: NtpSample?, onDismiss: () -> Unit) {
         val density = LocalDensity.current
         val probe = TextStyle(fontSize = 100.sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp)
         val probeWidth = remember { measurer.measure("00.000", probe, maxLines = 1, softWrap = false).size.width }
+        val topWidth = remember(topLine) { measurer.measure(topLine, probe, maxLines = 1, softWrap = false).size.width }
         BoxWithConstraints(
             Modifier
                 .fillMaxSize()
@@ -428,10 +447,12 @@ private fun FilmDialog(sample: NtpSample?, onDismiss: () -> Unit) {
             val byHeight = with(density) { (constraints.maxHeight * 0.34f).toSp().value }
             val main = minOf(byWidth, byHeight)
             val small = (main * 0.382f).sp
+            // the top line is 1/φ² of the seconds, but shrinks a little if it would not fit upright
+            val topSize = minOf(main * 0.382f, 100f * (constraints.maxWidth * 0.96f) / topWidth).sp
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    "$hm  ${formatOffset(zone.rules.getOffset(Instant.ofEpochMilli(ms)))}",
-                    fontSize = small, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor(),
+                    topLine,
+                    fontSize = topSize, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor(),
                     maxLines = 1, softWrap = false, style = LocalTextStyle.current.copy(letterSpacing = 0.sp),
                 )
                 Text(
@@ -442,11 +463,6 @@ private fun FilmDialog(sample: NtpSample?, onDismiss: () -> Unit) {
                 Text(
                     "$errorWhole$errorFrac",
                     fontSize = small, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor(),
-                    maxLines = 1, softWrap = false, style = LocalTextStyle.current.copy(letterSpacing = 0.sp),
-                )
-                Text(
-                    syncedText(sample, elapsed),
-                    fontSize = (main * 0.382f * 0.618f).sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor(),
                     maxLines = 1, softWrap = false, style = LocalTextStyle.current.copy(letterSpacing = 0.sp),
                 )
             }
@@ -474,17 +490,6 @@ private fun StratumDialog(sample: NtpSample?, onDismiss: () -> Unit) {
             Fact("Root dispersion", ms3(sample.rootDispersionNs), "How uncertain the server's own time is.")
             Fact("Precision", ms3(sample.precisionNs), "How finely the server's clock ticks.")
         }
-    }
-}
-
-/** "synced 12 s ago" and so on, for the film view. */
-private fun syncedText(sample: NtpSample?, nowElapsed: Long): String {
-    if (sample == null) return "not synced yet"
-    val s = ((nowElapsed - sample.measuredAtElapsedMs).coerceAtLeast(0L)) / 1000L
-    return when {
-        s < 60 -> "synced $s s ago"
-        s < 3600 -> "synced ${s / 60} min ${s % 60} s ago"
-        else -> "synced ${s / 3600} h ${s % 3600 / 60} min ago"
     }
 }
 
@@ -630,7 +635,7 @@ private fun IntervalDialog(onDismiss: () -> Unit) {
         title = { Text("Measure every…") },
         text = {
             Column {
-                Calibrator.IntervalChoicesSec.forEach { sec ->
+                Calibrator.intervalChoicesSec.forEach { sec ->
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -670,9 +675,28 @@ private fun IntervalDialog(onDismiss: () -> Unit) {
                         Text("No automatic measuring. Tap the stopwatch to measure once, press and hold it to switch this.", fontSize = 12.sp, color = mutedColor())
                     }
                 }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { ViewSettings.selectPausedShowsAge(!ViewSettings.pausedShowsAge) }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        checked = ViewSettings.pausedShowsAge,
+                        onCheckedChange = null,
+                        colors = CheckboxDefaults.colors(uncheckedColor = mutedColor()),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text("Show time since last sync", fontFamily = CalMono, fontSize = 14.sp)
+                        Text("While paused, instead of the word \"Paused\".", fontSize = 12.sp, color = mutedColor())
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Never faster than every 15 s per server, to stay polite. Only measures while the app is open.",
+                    "Automatic measuring is never faster than this. Tapping the stopwatch can measure sooner, but never more than every 15 s per server. Only measures while the app is open.",
                     fontSize = 12.sp,
                     color = mutedColor(),
                 )
@@ -733,10 +757,26 @@ private fun ClockZoneDialog(onDismiss: () -> Unit) {
     )
 }
 
-private fun intervalShort(sec: Int): String = if (sec < 60) "$sec s" else "${sec / 60} min"
+private fun intervalShort(sec: Int): String = when {
+    sec < 60 -> "$sec s"
+    sec < 3600 -> "${sec / 60} min"
+    else -> "${sec / 3600} h"
+}
+
+/** Whole units only: 2 min starts when two full minutes have passed. */
+private fun ageText(ms: Long): String {
+    val s = ms.coerceAtLeast(0L) / 1000L
+    return when {
+        s < 60 -> "$s s"
+        s < 3600 -> "${s / 60} min"
+        s < 86_400 -> "${s / 3600} h"
+        else -> if (s / 86_400 == 1L) "1 day" else "${s / 86_400} days"
+    }
+}
 
 private fun intervalLabel(sec: Int): String = when (sec) {
     15 -> "15 s  (fastest)"
+    3600 -> "1 h"
     64 -> "64 s  (default)"
     300 -> "5 min"
     900 -> "15 min"

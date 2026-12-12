@@ -38,7 +38,9 @@ object Calibrator {
     private const val DEFAULT_SERVER = "ptbtime1.ptb.de"
     private const val DEFAULT_INTERVAL_SEC = 64
 
-    val IntervalChoicesSec = listOf(15, 64, 300, 900)
+    private val BaseIntervalChoicesSec = listOf(30, 64, 300, 900, 3600)
+    /** The 15 s option only shows up when it has been switched on in the settings. */
+    val intervalChoicesSec: List<Int> get() = if (allowFast) listOf(15) + BaseIntervalChoicesSec else BaseIntervalChoicesSec
     val ServerChoices = listOf(
         ServerChoice("ptbtime1.ptb.de", "PTB, Germany"),
         ServerChoice("ptbtime2.ptb.de", "PTB, Germany"),
@@ -71,6 +73,8 @@ object Calibrator {
     /** "Paused": no automatic measuring at all. The interval stays as chosen; "measure now" still works once. */
     var autoPaused by mutableStateOf(false)
         private set
+    var allowFast by mutableStateOf(false)
+        private set
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val wake = Channel<Unit>(Channel.CONFLATED)
@@ -90,6 +94,8 @@ object Calibrator {
         server = p.getString("server", DEFAULT_SERVER) ?: DEFAULT_SERVER
         intervalSec = p.getInt("intervalSec", DEFAULT_INTERVAL_SEC).coerceAtLeast(MIN_GAP_MS.toInt() / 1000)
         autoPaused = p.getBoolean("autoPaused", false)
+        allowFast = p.getBoolean("allowFast", false)
+        if (!allowFast && intervalSec < 30) intervalSec = 30
     }
 
     fun start() {
@@ -121,6 +127,12 @@ object Calibrator {
                 }
             }
         }
+    }
+
+    fun selectAllowFast(value: Boolean) {
+        allowFast = value
+        prefs?.edit()?.putBoolean("allowFast", value)?.apply()
+        if (!value && intervalSec < 30) selectInterval(30)
     }
 
     fun selectAutoPaused(value: Boolean) {
