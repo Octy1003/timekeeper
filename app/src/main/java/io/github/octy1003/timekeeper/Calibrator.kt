@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -67,6 +68,9 @@ object Calibrator {
     /** True while the next measurement has been pulled forward and only waits for the 15 s rule. */
     var queued by mutableStateOf(false)
         private set
+    /** "Paused": no automatic measuring at all. The interval stays as chosen; "measure now" still works once. */
+    var autoPaused by mutableStateOf(false)
+        private set
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val wake = Channel<Unit>(Channel.CONFLATED)
@@ -76,6 +80,7 @@ object Calibrator {
     private var paused = false
     private var pollRequested = false
     private var held = false
+    private var holdToken = 0
     private var prefs: SharedPreferences? = null
 
     fun init(context: Context) {
@@ -84,13 +89,14 @@ object Calibrator {
         prefs = p
         server = p.getString("server", DEFAULT_SERVER) ?: DEFAULT_SERVER
         intervalSec = p.getInt("intervalSec", DEFAULT_INTERVAL_SEC).coerceAtLeast(MIN_GAP_MS.toInt() / 1000)
+        autoPaused = p.getBoolean("autoPaused", false)
     }
 
     fun start() {
         if (job?.isActive == true) return
         // opening the app measures right away, unless we asked this server less than 15 s ago
         val last = lastRequestAt[server]
-        if (!paused && (last == null || SystemClock.elapsedRealtime() - last >= MIN_GAP_MS)) pollRequested = true
+        if (!paused && !autoPaused && (last == null || SystemClock.elapsedRealtime() - last >= MIN_GAP_MS)) pollRequested = true
         job = scope.launch { pollLoop() }
     }
 
@@ -101,7 +107,25 @@ object Calibrator {
 
     /** Pauses all measuring (the film view uses this so Δt stays put). Releasing resumes the normal schedule. */
     fun hold(value: Boolean) {
-        held = value
+        val token = ++holdToken
+        if (value) {
+            held = true
+            wake.trySend(Unit)
+        } else {
+            // a short grace period, so turning the phone (which rebuilds the screen) can't let a measurement slip in
+            scope.launch {
+                delay(1500)
+                if (token == holdToken) {
+                    held = false
+                    wake.trySend(Unit)
+                }
+            }
+        }
+    }
+
+    fun setAutoPaused(value: Boolean) {
+        autoPaused = value
+        prefs?.edit()?.putBoolean("autoPaused", value)?.apply()
         wake.trySend(Unit)
     }
 
@@ -154,10 +178,10 @@ object Calibrator {
                 val last = lastRequestAt[host]
                 val earliest = if (last == null) 0L else last + MIN_GAP_MS
                 // a server we have no answer from yet is measured as soon as the 15 s rule allows
-                val pulledForward = pollRequested || (sample == null && failures == 0)
+                val pulledForward = pollRequested || (!autoPaused && sample == null && failures == 0)
                 val due = when {
                     held -> NEVER
-                    paused && !pollRequested -> NEVER
+                    (paused || autoPaused) && !pollRequested -> NEVER
                     pollRequested -> earliest
                     last == null -> 0L
                     pulledForward -> earliest

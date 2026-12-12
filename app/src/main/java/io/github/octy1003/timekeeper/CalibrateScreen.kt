@@ -1,10 +1,13 @@
 package io.github.octy1003.timekeeper
 
 import android.os.SystemClock
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,6 +27,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -38,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
@@ -48,7 +54,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -100,7 +108,7 @@ fun CalibrateScreen(modifier: Modifier = Modifier) {
     var showZones by remember { mutableStateOf(false) }
     var showStratum by remember { mutableStateOf(false) }
     var showDetails by remember { mutableStateOf(false) }
-    var showFilm by remember { mutableStateOf(false) }
+    var showFilm by rememberSaveable { mutableStateOf(false) }
     val sample = Calibrator.sample
     val density = LocalDensity.current
     val offsetNow = ClockZone.zone().rules.getOffset(TimeSource.now())
@@ -159,7 +167,7 @@ fun CalibrateScreen(modifier: Modifier = Modifier) {
                         Column(Modifier.align(Alignment.CenterStart)) {
                             val zoneText = formatOffset(offsetNow)
                             SecondText(zoneText, mutedColor(), rowHeight, Alignment.CenterStart, shrink = zoneText.length > 7) { showZones = true }
-                            SecondText(intervalShort(Calibrator.intervalSec), mutedColor(), rowHeight, Alignment.CenterStart) { showIntervals = true }
+                            SecondText(if (Calibrator.autoPaused) "Paused" else intervalShort(Calibrator.intervalSec), mutedColor(), rowHeight, Alignment.CenterStart) { showIntervals = true }
                         }
                         Stopwatch(Modifier.align(Alignment.Center))
                         Column(Modifier.align(Alignment.CenterEnd).clip(RoundedCornerShape(12.dp)).clickable { showDetails = true }, horizontalAlignment = Alignment.End) {
@@ -251,11 +259,14 @@ private fun ServerPill(modifier: Modifier, height: Dp, onClick: () -> Unit) {
 /**
  * A small stopwatch. One lap is the time until the next measurement. While the next one is only waiting
  * for the 15 s rule (after a tap, or after switching servers) it lights up and one lap is 15 s.
- * Tap it to measure now.
+ * While paused it shows the 15 s rule instead, so you can see when a manual measurement is possible again.
+ * Tap it to measure now, press and hold to pause or resume.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Stopwatch(modifier: Modifier) {
     val rate = ViewSettings.dialRefreshMs
+    val haptics = LocalHapticFeedback.current
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(rate) {
         if (rate <= 0) {
@@ -271,8 +282,9 @@ private fun Stopwatch(modifier: Modifier) {
     val next = Calibrator.nextPollAt
     val queued = Calibrator.queued
     val measuring = Calibrator.measuring
+    val paused = Calibrator.autoPaused
     val periodMs = when {
-        queued -> Calibrator.MIN_GAP_MS
+        queued || paused -> Calibrator.MIN_GAP_MS
         next > 0L && last > 0L -> next - last
         else -> Calibrator.intervalSec * 1000L
     }.coerceAtLeast(1L)
@@ -282,19 +294,31 @@ private fun Stopwatch(modifier: Modifier) {
         else -> ((now - last).toFloat() / periodMs).coerceIn(0f, 1f)
     }
     val lit = queued || measuring
-    val color = if (lit) MaterialTheme.colorScheme.primary else mutedColor()
+    // lights up at once, and fades back slowly once the hand is home at 12 o'clock
+    val color by animateColorAsState(
+        if (lit) MaterialTheme.colorScheme.primary else mutedColor(),
+        animationSpec = tween(if (lit) 120 else 900),
+        label = "stopwatch",
+    )
     val remainingS = if (next > 0L) ((next - now).coerceAtLeast(0L) + 999L) / 1000L else -1L
     val description = when {
         measuring -> "Measuring now"
-        remainingS >= 0 -> "Next measurement in $remainingS seconds. Tap to measure now."
-        else -> "Tap to measure now."
+        paused -> "Measuring is paused. Tap to measure once, press and hold to resume."
+        remainingS >= 0 -> "Next measurement in $remainingS seconds. Tap to measure now, press and hold to pause."
+        else -> "Tap to measure now, press and hold to pause."
     }
 
     Box(
         modifier
             .size(52.dp)
             .clip(CircleShape)
-            .clickable { Calibrator.measureNow() }
+            .combinedClickable(
+                onClick = { Calibrator.measureNow() },
+                onLongClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    Calibrator.setAutoPaused(!Calibrator.autoPaused)
+                },
+            )
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
@@ -369,8 +393,12 @@ private fun FilmDialog(sample: NtpSample?, onDismiss: () -> Unit) {
         }
     }
     var ms by remember { mutableLongStateOf(TimeSource.nowMillis()) }
+    var elapsed by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(Unit) {
-        while (true) withFrameMillis { ms = TimeSource.nowMillis() }
+        while (true) withFrameMillis {
+            ms = TimeSource.nowMillis()
+            elapsed = SystemClock.elapsedRealtime()
+        }
     }
     val zone = ClockZone.zone()
     val offsetSec = zone.rules.getOffset(Instant.ofEpochMilli(ms)).totalSeconds
@@ -382,7 +410,7 @@ private fun FilmDialog(sample: NtpSample?, onDismiss: () -> Unit) {
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false),
     ) {
         val measurer = rememberTextMeasurer()
         val density = LocalDensity.current
@@ -392,7 +420,6 @@ private fun FilmDialog(sample: NtpSample?, onDismiss: () -> Unit) {
             Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.surface)
-                .clickable(onClick = onDismiss)
                 .padding(16.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -417,8 +444,11 @@ private fun FilmDialog(sample: NtpSample?, onDismiss: () -> Unit) {
                     fontSize = small, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor(),
                     maxLines = 1, softWrap = false, style = LocalTextStyle.current.copy(letterSpacing = 0.sp),
                 )
-                Spacer(Modifier.height(12.dp))
-                Text("Tap to close · measuring is paused", fontSize = 12.sp, fontFamily = CalMono, color = mutedColor())
+                Text(
+                    syncedText(sample, elapsed),
+                    fontSize = (main * 0.382f * 0.618f).sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor(),
+                    maxLines = 1, softWrap = false, style = LocalTextStyle.current.copy(letterSpacing = 0.sp),
+                )
             }
         }
     }
@@ -444,6 +474,17 @@ private fun StratumDialog(sample: NtpSample?, onDismiss: () -> Unit) {
             Fact("Root dispersion", ms3(sample.rootDispersionNs), "How uncertain the server's own time is.")
             Fact("Precision", ms3(sample.precisionNs), "How finely the server's clock ticks.")
         }
+    }
+}
+
+/** "synced 12 s ago" and so on, for the film view. */
+private fun syncedText(sample: NtpSample?, nowElapsed: Long): String {
+    if (sample == null) return "not synced yet"
+    val s = ((nowElapsed - sample.measuredAtElapsedMs).coerceAtLeast(0L)) / 1000L
+    return when {
+        s < 60 -> "synced $s s ago"
+        s < 3600 -> "synced ${s / 60} min ${s % 60} s ago"
+        else -> "synced ${s / 3600} h ${s % 3600 / 60} min ago"
     }
 }
 
@@ -607,6 +648,26 @@ private fun IntervalDialog(onDismiss: () -> Unit) {
                         )
                         Spacer(Modifier.width(12.dp))
                         Text(intervalLabel(sec), fontFamily = CalMono, fontSize = 14.sp)
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { Calibrator.setAutoPaused(!Calibrator.autoPaused) }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        checked = Calibrator.autoPaused,
+                        onCheckedChange = null,
+                        colors = CheckboxDefaults.colors(uncheckedColor = mutedColor()),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text("Paused", fontFamily = CalMono, fontSize = 14.sp)
+                        Text("No automatic measuring. Tap the stopwatch to measure once, press and hold it to switch this.", fontSize = 12.sp, color = mutedColor())
                     }
                 }
                 Spacer(Modifier.height(8.dp))
