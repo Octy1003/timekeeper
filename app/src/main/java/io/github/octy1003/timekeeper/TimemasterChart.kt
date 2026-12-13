@@ -89,7 +89,16 @@ object HistMath {
         val range = max(maxV - minV, 0.001)
         var bw = requestedBin
         if (bw <= 0.0 || range / bw > 80) {
-            bw = NiceSeconds.firstOrNull { it >= range / 20 } ?: NiceSeconds.last()
+            // A few wild answers must not decide the width of every column: fit the middle 90% of the answers,
+            // and only if that would need more than 80 columns across the whole range, make the columns wider.
+            val core = if (values.size >= 20) {
+                val sorted = values.sortedArray()
+                max(sorted[((sorted.size - 1) * 0.95).toInt()] - sorted[((sorted.size - 1) * 0.05).toInt()], 0.001)
+            } else {
+                range
+            }
+            bw = NiceSeconds.firstOrNull { it >= core / 20 } ?: NiceSeconds.last()
+            if (range / bw > 80) bw = NiceSeconds.firstOrNull { it >= range / 80 } ?: NiceSeconds.last()
         }
         var lo = floor(minV / bw) * bw - bw
         var hi = ceil(maxV / bw) * bw + bw

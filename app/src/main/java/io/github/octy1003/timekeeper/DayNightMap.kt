@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
@@ -127,6 +128,7 @@ fun DayNightMap(
 
         // the user's places: a white circle with a thin dark outline, visible on land, sea and night
         if (placeDisplay != PlaceDisplay.Hidden) {
+            val placedLabels = mutableListOf<Rect>()
             for (place in places) {
                 val px = ((place.lon + 180) / 360).toFloat() * size.width
                 val py = ((90 - place.lat) / 180).toFloat() * size.height
@@ -139,11 +141,22 @@ fun DayNightMap(
                     val padY = 2.dp.toPx()
                     val w = layout.size.width + 2 * padX
                     val h = layout.size.height + 2 * padY
-                    // to the right of the dot, or to the left when there is no room
-                    var left = px + 8.dp.toPx()
-                    if (left + w > size.width) left = px - 8.dp.toPx() - w
-                    left = left.coerceIn(0f, (size.width - w).coerceAtLeast(0f))
+                    // To the right of the dot. If that would cover a label that is already there (or leave the map),
+                    // try the left side instead; if both are taken, the right side it is.
                     val top = (py - h / 2).coerceIn(0f, (size.height - h).coerceAtLeast(0f))
+                    fun rectAt(leftEdge: Float): Rect {
+                        val l = leftEdge.coerceIn(0f, (size.width - w).coerceAtLeast(0f))
+                        return Rect(l, top, l + w, top + h)
+                    }
+                    val rightSide = rectAt(px + 8.dp.toPx())
+                    val leftSide = rectAt(px - 8.dp.toPx() - w)
+                    val chosen = when {
+                        placedLabels.none { it.overlaps(rightSide) } && px + 8.dp.toPx() + w <= size.width -> rightSide
+                        placedLabels.none { it.overlaps(leftSide) } -> leftSide
+                        else -> rightSide
+                    }
+                    placedLabels.add(chosen)
+                    val left = chosen.left
                     drawRoundRect(
                         Color.Black.copy(alpha = 0.4f),
                         topLeft = Offset(left, top),

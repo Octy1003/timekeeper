@@ -274,25 +274,37 @@ private fun ServerSection(onEdit: () -> Unit, onRate: () -> Unit) {
     val dotX = with(density) { 10.dp.roundToPx() }
     val dotY = remember { Animatable(0f) }
     val dotAlpha = remember { Animatable(0f) }
+    var dotVisible by remember { mutableStateOf(false) }
     val hopMs = (Timemaster.stepMs * 0.6f).toInt().coerceIn(150, 700)
+    // fades are shorter when the dot moves on quickly
+    val fadeMs = (Timemaster.stepMs * 0.4f).toInt().coerceIn(80, 250)
 
     // The dot slides to the server being asked, easing in and out. When the next server is on the next page,
     // the dot fades out, the names switch, and a new dot fades in at the top.
+    // Moving and fading are separate jobs: a new server being asked never interrupts a fade half-way,
+    // which used to leave the dot dim when servers followed each other quickly.
     LaunchedEffect(activeIdx, pageSize) {
         if (activeIdx < 0) {
-            dotAlpha.animateTo(0f, tween(250))
+            dotVisible = false
             return@LaunchedEffect
         }
         val targetPage = activeIdx / pageSize
         val targetY = (activeIdx % pageSize) * rowPx + (rowPx - dotPx) / 2f
-        if (targetPage != shownPage || dotAlpha.value == 0f) {
-            if (dotAlpha.value > 0f) dotAlpha.animateTo(0f, tween(200))
+        if (targetPage != shownPage) {
+            dotVisible = false
+            delay(fadeMs.toLong())
             shownPage = targetPage
             dotY.snapTo(targetY)
-            dotAlpha.animateTo(1f, tween(250))
+            dotVisible = true
+        } else if (!dotVisible) {
+            dotY.snapTo(targetY)
+            dotVisible = true
         } else {
             dotY.animateTo(targetY, tween(hopMs, easing = FastOutSlowInEasing))
         }
+    }
+    LaunchedEffect(dotVisible, fadeMs) {
+        dotAlpha.animateTo(if (dotVisible) 1f else 0f, tween(fadeMs))
     }
 
     Column(Modifier.fillMaxWidth()) {

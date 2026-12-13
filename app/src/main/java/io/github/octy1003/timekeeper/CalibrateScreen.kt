@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -54,6 +55,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 
 @Composable
@@ -344,83 +346,114 @@ private fun ServerDialog(onDismiss: () -> Unit) {
 
 @Composable
 private fun IntervalDialog(onDismiss: () -> Unit) {
+    // Sideways there is little height: no title bar, and the options sit beside the check boxes.
+    val landscape = isLandscape()
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = !landscape),
+        modifier = if (landscape) Modifier.padding(horizontal = 24.dp).widthIn(max = 640.dp) else Modifier,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         titleContentColor = MaterialTheme.colorScheme.onSurface,
         textContentColor = MaterialTheme.colorScheme.onSurface,
-        title = { Text("Measure every…") },
+        title = if (landscape) null else ({ Text("Measure every…") }),
         text = {
-            Column {
-                Calibrator.intervalChoicesSec.forEach { sec ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                Calibrator.selectInterval(sec)
-                                onDismiss()
-                            }
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(
-                            selected = sec == Calibrator.intervalSec,
-                            onClick = null,
-                            colors = RadioButtonDefaults.colors(unselectedColor = mutedColor()),
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Text(intervalLabel(sec), fontFamily = CalMono, fontSize = 14.sp)
+            if (landscape) {
+                Row(Modifier.verticalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Measure every…", style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(4.dp))
+                        IntervalOptions(onDismiss)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        IntervalSwitches()
                     }
                 }
-                Spacer(Modifier.height(4.dp))
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { Calibrator.selectAutoPaused(!Calibrator.autoPaused) }
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(
-                        checked = Calibrator.autoPaused,
-                        onCheckedChange = null,
-                        colors = CheckboxDefaults.colors(uncheckedColor = mutedColor()),
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column {
-                        Text("Paused", fontFamily = CalMono, fontSize = 14.sp)
-                        Text("No automatic measuring. Tap the stopwatch to measure once, press and hold it to switch this.", fontSize = 12.sp, color = mutedColor())
-                    }
+            } else {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    IntervalOptions(onDismiss)
+                    Spacer(Modifier.height(4.dp))
+                    IntervalSwitches()
                 }
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { ViewSettings.selectPausedShowsAge(!ViewSettings.pausedShowsAge) }
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(
-                        checked = ViewSettings.pausedShowsAge,
-                        onCheckedChange = null,
-                        colors = CheckboxDefaults.colors(uncheckedColor = mutedColor()),
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column {
-                        Text("Show time since last sync", fontFamily = CalMono, fontSize = 14.sp)
-                        Text("While paused, instead of the word \"Paused\".", fontSize = 12.sp, color = mutedColor())
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Automatic measuring is never faster than this. Tapping the stopwatch can measure sooner, but never more than every 15 s per server. Only measures while the app is open.",
-                    fontSize = 12.sp,
-                    color = mutedColor(),
-                )
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
     )
+}
+
+@Composable
+private fun IntervalOptions(onDismiss: () -> Unit) {
+    Column {
+        Calibrator.intervalChoicesSec.forEach { sec ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        Calibrator.selectInterval(sec)
+                        onDismiss()
+                    }
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = sec == Calibrator.intervalSec,
+                    onClick = null,
+                    colors = RadioButtonDefaults.colors(unselectedColor = mutedColor()),
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(intervalLabel(sec), fontFamily = CalMono, fontSize = 14.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun IntervalSwitches() {
+    Column {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { Calibrator.selectAutoPaused(!Calibrator.autoPaused) }
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(
+                checked = Calibrator.autoPaused,
+                onCheckedChange = null,
+                colors = CheckboxDefaults.colors(uncheckedColor = mutedColor()),
+            )
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text("Paused", fontFamily = CalMono, fontSize = 14.sp)
+                Text("No automatic measuring. Tap the stopwatch to measure once, press and hold it to switch this.", fontSize = 12.sp, color = mutedColor())
+            }
+        }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { ViewSettings.selectPausedShowsAge(!ViewSettings.pausedShowsAge) }
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(
+                checked = ViewSettings.pausedShowsAge,
+                onCheckedChange = null,
+                colors = CheckboxDefaults.colors(uncheckedColor = mutedColor()),
+            )
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text("Show time since last sync", fontFamily = CalMono, fontSize = 14.sp)
+                Text("While paused, instead of the word \"Paused\".", fontSize = 12.sp, color = mutedColor())
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Automatic measuring is never faster than this. Tapping the stopwatch can measure sooner, but never more than every 15 s per server. Only measures while the app is open.",
+            fontSize = 12.sp,
+            color = mutedColor(),
+        )
+    }
 }
 
 private fun intervalLabel(sec: Int): String = when (sec) {

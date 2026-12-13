@@ -85,7 +85,7 @@ fun CreditsScreen(modifier: Modifier = Modifier, onBack: () -> Unit) {
             "Timekeeper",
             "MIT license",
             "Timekeeper is released under the MIT License. The full text, with the copyright line, is in the LICENSE file of the repository.",
-            "https://github.com/Octy1003/Timekeeper/blob/HEAD/LICENSE",
+            "https://github.com/Octy1003/timekeeper/blob/HEAD/LICENSE",
         )
         LicenseItem(
             "world-daylight-map",
