@@ -9,22 +9,27 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.LocalTextStyle
@@ -40,6 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -48,6 +54,7 @@ import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
@@ -55,17 +62,17 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.input.KeyboardType
-import kotlinx.coroutines.delay
+import androidx.compose.ui.window.DialogProperties
 import java.util.Locale
+import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 /** The empty space above and below the formula line (below it counted up to the clock's digits). */
 private val FormulaGap = 48.dp
@@ -375,6 +382,7 @@ private fun stratumText(server: TmServer): String {
     val s = server.sample
     return when {
         server.blocked -> "refused"
+        server.ignoredStratum > 0 -> "Stratum ${server.ignoredStratum}, ignored"
         s != null -> "Stratum ${s.stratum}"
         server.problem != null -> "no answer"
         else -> "Stratum –"
@@ -426,14 +434,6 @@ private fun FormulaLine(onClick: () -> Unit) {
 }
 
 /** Its lap is how often the displayed Δt updates. Always lit. Tap: update now. Press and hold: stop or resume asking. */
-/** Remembers where the stopwatch hand was when the display last updated. Not state: only read while drawing. */
-private class HandState {
-    var shownAt = 0L
-    var changedAt = 0L
-    var from = 0f
-    var last = 0f
-}
-
 @Composable
 private fun TimemasterStopwatch(modifier: Modifier) {
     val haptics = LocalHapticFeedback.current
@@ -453,18 +453,8 @@ private fun TimemasterStopwatch(modifier: Modifier) {
     }
     val shownAt = Timemaster.shownAt
     val fresh = if (shownAt == 0L) 0f else ((now - shownAt).toFloat() / periodMs).coerceIn(0f, 1f)
-    // When the display updates, the hand may be a bit before or at 12 o'clock. Instead of jumping back, it
-    // hurries on through 12 (160 ms) and carries on from there, so it never snaps, even with many requests a second.
-    val hand = remember { HandState() }
-    if (hand.shownAt != shownAt) {
-        hand.from = hand.last
-        hand.changedAt = now
-        hand.shownAt = shownAt
-    }
-    val t = ((now - hand.changedAt) / 160f).coerceIn(0f, 1f)
-    val unwrapped = if (t < 1f) hand.from + (1f + fresh - hand.from) * (t * t * (3f - 2f * t)) else fresh
-    hand.last = if (unwrapped >= 1f && t < 1f) unwrapped - 1f else unwrapped
-    val fraction = unwrapped
+    val hand = remember { SmoothHand() }
+    val fraction = hand.fraction(shownAt, fresh, now)
     val description = if (Timemaster.requestsPaused) {
         "Asking servers is stopped. Tap to update the display now, press and hold to resume."
     } else {
@@ -485,31 +475,65 @@ private fun TimemasterStopwatch(modifier: Modifier) {
 
 // ---- dialogs ----------------------------------------------------------------------------------------
 
+/** One row of the editor while it is being edited: the server and whether it is ticked. */
+private class DraftServer(val host: String, on: Boolean) {
+    var on by mutableStateOf(on)
+}
+
+/**
+ * Edit the server list on a copy: tick servers on and off, drag them into order, swipe them away, search the
+ * list, paste new ones on top. Nothing happens to the real list until Done is pressed.
+ */
 @Composable
 private fun ServerEditorDialog(onDismiss: () -> Unit) {
+    val draft = remember { mutableStateListOf<DraftServer>().apply { addAll(Timemaster.servers.map { DraftServer(it.host, it.enabled) }) } }
     var input by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
     var invalid by remember { mutableStateOf(false) }
-    InfoDialog("NTP servers", onDismiss) {
-        Text("Tick the servers to ask. The order is the order they are asked in.", fontSize = 12.sp, color = mutedColor())
-        Timemaster.servers.toList().forEach { server ->
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(
-                    checked = server.enabled,
-                    onCheckedChange = { Timemaster.toggleServer(server) },
-                    colors = CheckboxDefaults.colors(uncheckedColor = mutedColor()),
-                )
-                Column(Modifier.weight(1f)) {
-                    Text(server.host, fontFamily = CalMono, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    val problem = server.problem
-                    if (problem != null) Text(problem, fontSize = 11.sp, color = mutedColor())
-                }
-                TextButton(onClick = { Timemaster.moveServer(server, -1) }, contentPadding = PaddingValues(0.dp), modifier = Modifier.width(34.dp)) { Text("▲") }
-                TextButton(onClick = { Timemaster.moveServer(server, 1) }, contentPadding = PaddingValues(0.dp), modifier = Modifier.width(34.dp)) { Text("▼") }
-                TextButton(onClick = { Timemaster.removeServer(server) }, contentPadding = PaddingValues(0.dp), modifier = Modifier.width(34.dp)) { Text("✕") }
-            }
+    var query by remember { mutableStateOf("") }
+    var addedCount by remember { mutableIntStateOf(0) }
+    val listState = rememberLazyListState()
+    val landscape = isLandscape()
+    val q = query.trim()
+    val visible = if (q.isEmpty()) draft.toList() else draft.filter {
+        it.host.contains(q, ignoreCase = true) || (serverNote(it.host) ?: "").contains(q, ignoreCase = true)
+    }
+    LaunchedEffect(addedCount) {
+        if (addedCount > 0) listState.animateScrollToItem(0)
+    }
+
+    fun move(server: DraftServer, delta: Int): Boolean {
+        val from = draft.indexOf(server)
+        val to = from + delta
+        if (from < 0 || to !in draft.indices) return false
+        draft.removeAt(from)
+        draft.add(to, server)
+        return true
+    }
+
+    fun add() {
+        val (hosts, ignored) = Timemaster.parseHosts(input, draft.map { it.host }.toSet())
+        if (hosts.isEmpty()) {
+            invalid = true
+            return
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        // on top, in the order they were pasted
+        draft.addAll(0, hosts.map { DraftServer(it, true) })
+        input = ""
+        query = ""
+        addedCount++
+        message = if (ignored == 0) "Added ${hosts.size}" else "Added ${hosts.size}, ignored $ignored"
+    }
+
+    val intro: @Composable () -> Unit = {
+        Text(
+            "Tick the servers to ask, in the order they are asked. Drag a handle to reorder, swipe a row sideways to remove it. Changes apply when you press Done.",
+            fontSize = 12.sp,
+            color = mutedColor(),
+        )
+    }
+    val addField: @Composable () -> Unit = {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
             OutlinedTextField(
                 value = input,
                 onValueChange = {
@@ -519,30 +543,99 @@ private fun ServerEditorDialog(onDismiss: () -> Unit) {
                 },
                 label = { Text("Add servers") },
                 singleLine = false,
-                maxLines = 4,
+                maxLines = 3,
                 isError = invalid,
                 supportingText = {
                     Text(
                         message ?: if (invalid) "Nothing to add: not host names, or already in the list" else "One per line. Lines starting with # are ignored.",
+                        fontSize = 11.sp,
                     )
                 },
                 modifier = Modifier.weight(1f),
             )
-            TextButton(
-                enabled = input.isNotBlank(),
-                onClick = {
-                    val result = Timemaster.addServers(input)
-                    if (result.added > 0) {
-                        input = ""
-                        message = if (result.ignored == 0) "Added ${result.added}" else "Added ${result.added}, ignored ${result.ignored}"
-                    } else {
-                        invalid = true
-                    }
-                },
-            ) { Text("Add") }
+            TextButton(enabled = input.isNotBlank(), onClick = { add() }, modifier = Modifier.padding(top = 8.dp)) { Text("Add") }
         }
-        TextButton(onClick = { Timemaster.resetServers() }) { Text("Reset to the default list") }
     }
+    val searchField: @Composable () -> Unit = {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            label = { Text("Search") },
+            singleLine = true,
+            supportingText = if (q.isEmpty()) null else ({ Text("Clear the search to drag servers into a new order.", fontSize = 11.sp) }),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+    val list: @Composable (Modifier) -> Unit = { modifier ->
+        if (visible.isEmpty()) {
+            Text(if (q.isEmpty()) "No servers. Add some above." else "No server matches.", color = mutedColor(), modifier = Modifier.padding(vertical = 12.dp))
+        } else {
+            EditList(
+                items = visible,
+                key = { it.host },
+                onMove = { server, delta -> move(server, delta) },
+                onRemove = { draft.remove(it) },
+                modifier = modifier,
+                reorderable = q.isEmpty(),
+                state = listState,
+            ) { server ->
+                Checkbox(
+                    checked = server.on,
+                    onCheckedChange = { server.on = it },
+                    colors = CheckboxDefaults.colors(uncheckedColor = mutedColor()),
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(server.host, fontFamily = CalMono, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val live = Timemaster.servers.firstOrNull { it.host == server.host }
+                    val line = live?.problem ?: serverNote(server.host)
+                    if (line != null) Text(line, fontSize = 11.sp, color = mutedColor(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = !landscape),
+        modifier = if (landscape) Modifier.padding(horizontal = 24.dp).widthIn(max = 700.dp) else Modifier,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurface,
+        title = if (landscape) null else ({ Text("NTP servers") }),
+        text = {
+            if (landscape) {
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("NTP servers", style = MaterialTheme.typography.titleMedium)
+                        intro()
+                        addField()
+                        searchField()
+                    }
+                    Box(Modifier.weight(1f)) { list(Modifier.heightIn(max = 260.dp)) }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    intro()
+                    addField()
+                    searchField()
+                    list(Modifier.heightIn(max = 300.dp))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                Timemaster.replaceServers(draft.map { it.host to it.on })
+                onDismiss()
+            }) { Text("Done") }
+        },
+        dismissButton = {
+            TextButton(onClick = {
+                draft.clear()
+                draft.addAll(Timemaster.defaultHosts().map { DraftServer(it, true) })
+                query = ""
+            }) { Text("Reset list") }
+        },
+    )
 }
 
 @Composable

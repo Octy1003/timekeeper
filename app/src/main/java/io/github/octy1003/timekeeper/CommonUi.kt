@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -71,6 +72,10 @@ import java.time.ZoneId
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sign
 import kotlin.math.sin
 
 /** Eyeballed from the mockup. Real specs can replace these in one spot. */
@@ -119,6 +124,33 @@ internal fun SecondText(
             maxLines = 1,
             softWrap = false,
         )
+    }
+}
+
+/**
+ * Keeps a stopwatch hand moving smoothly. The hand is "time since the last event / lap length" (0 to 1), but the
+ * event can come a little early or late. At each event the hand keeps its place, and the difference to the new
+ * value fades out over about 120 ms, so it never jumps and never runs backwards. Not state: only used while drawing.
+ */
+internal class SmoothHand {
+    private var key = Long.MIN_VALUE
+    private var eventAt = 0L
+    private var offset = 0f
+    private var last = 0f
+
+    /** [key] changes at every event, [fresh] is the plain 0..1 value, [now] is elapsedRealtime in ms. */
+    fun fraction(key: Long, fresh: Float, now: Long): Float {
+        if (key != this.key) {
+            this.key = key
+            // the nearest whole-turn shift that keeps the hand where it is
+            val x = last - fresh
+            offset = x - Math.round(x)
+            last = fresh + offset
+            eventAt = now
+        }
+        val candidate = fresh + offset * exp(-(now - eventAt) / 120f)
+        last = max(candidate, last)
+        return last
     }
 }
 

@@ -2,33 +2,37 @@ package io.github.octy1003.timekeeper
 
 import android.content.Context
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import java.time.Instant
 
 /**
@@ -128,42 +132,45 @@ fun DayNightMap(
 
         // the user's places: a white circle with a thin dark outline, visible on land, sea and night
         if (placeDisplay != PlaceDisplay.Hidden) {
-            val placedLabels = mutableListOf<Rect>()
-            for (place in places) {
-                val px = ((place.lon + 180) / 360).toFloat() * size.width
-                val py = ((90 - place.lat) / 180).toFloat() * size.height
-                drawCircle(Color.Black, radius = 5.5.dp.toPx(), center = Offset(px, py))
-                drawCircle(Color.White, radius = 4.5.dp.toPx(), center = Offset(px, py))
-
-                if (placeDisplay == PlaceDisplay.Names && place.name.isNotBlank()) {
+            val dotR = 5.5.dp.toPx()
+            val spots = places.map { Offset(((it.lon + 180) / 360).toFloat() * size.width, ((90 - it.lat) / 180).toFloat() * size.height) }
+            for (spot in spots) {
+                drawCircle(Color.Black, radius = dotR, center = spot)
+                drawCircle(Color.White, radius = 4.5.dp.toPx(), center = spot)
+            }
+            if (placeDisplay == PlaceDisplay.Names) {
+                // A name goes to the right of its dot, or to the left if the right side is taken: by another name,
+                // by any dot, or by the map's edge. The right-most place is placed first, so a place on the left
+                // can't take the room that its right neighbour's name needs.
+                val dotBoxes = spots.map { Rect(it.x - dotR, it.y - dotR, it.x + dotR, it.y + dotR) }
+                val placedLabels = mutableListOf<Rect>()
+                val gap = 8.dp.toPx()
+                for (index in places.indices.sortedByDescending { spots[it].x }) {
+                    val place = places[index]
+                    if (place.name.isBlank()) continue
+                    val spot = spots[index]
                     val layout = textMeasurer.measure(place.name, labelStyle, maxLines = 1)
                     val padX = 6.dp.toPx()
                     val padY = 2.dp.toPx()
                     val w = layout.size.width + 2 * padX
                     val h = layout.size.height + 2 * padY
-                    // To the right of the dot. If that would cover a label that is already there (or leave the map),
-                    // try the left side instead; if both are taken, the right side it is.
-                    val top = (py - h / 2).coerceIn(0f, (size.height - h).coerceAtLeast(0f))
+                    val top = (spot.y - h / 2).coerceIn(0f, (size.height - h).coerceAtLeast(0f))
                     fun rectAt(leftEdge: Float): Rect {
                         val l = leftEdge.coerceIn(0f, (size.width - w).coerceAtLeast(0f))
                         return Rect(l, top, l + w, top + h)
                     }
-                    val rightSide = rectAt(px + 8.dp.toPx())
-                    val leftSide = rectAt(px - 8.dp.toPx() - w)
-                    val chosen = when {
-                        placedLabels.none { it.overlaps(rightSide) } && px + 8.dp.toPx() + w <= size.width -> rightSide
-                        placedLabels.none { it.overlaps(leftSide) } -> leftSide
-                        else -> rightSide
-                    }
+                    fun clashes(r: Rect) = placedLabels.count { it.overlaps(r) } + dotBoxes.count { it.overlaps(r) }
+                    val rightSide = rectAt(spot.x + gap)
+                    val leftSide = rectAt(spot.x - gap - w)
+                    val chosen = if (clashes(leftSide) < clashes(rightSide)) leftSide else rightSide
                     placedLabels.add(chosen)
-                    val left = chosen.left
                     drawRoundRect(
                         Color.Black.copy(alpha = 0.4f),
-                        topLeft = Offset(left, top),
+                        topLeft = Offset(chosen.left, chosen.top),
                         size = Size(w, h),
                         cornerRadius = CornerRadius(h / 2),
                     )
-                    drawText(layout, topLeft = Offset(left + padX, top + padY))
+                    drawText(layout, topLeft = Offset(chosen.left + padX, chosen.top + padY))
                 }
             }
         }

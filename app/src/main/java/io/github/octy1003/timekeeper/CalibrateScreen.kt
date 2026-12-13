@@ -14,10 +14,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -56,6 +60,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sign
 import kotlinx.coroutines.delay
 
 @Composable
@@ -240,11 +247,13 @@ private fun Stopwatch(modifier: Modifier) {
         next > 0L && last > 0L -> next - last
         else -> Calibrator.intervalSec * 1000L
     }.coerceAtLeast(1L)
-    val fraction = when {
+    val fresh = when {
         measuring -> 1f
         last == 0L -> 0f
         else -> ((now - last).toFloat() / periodMs).coerceIn(0f, 1f)
     }
+    val hand = remember { SmoothHand() }
+    val fraction = hand.fraction(last, fresh, now)
     val lit = queued || measuring
     val remainingS = if (next > 0L) ((next - now).coerceAtLeast(0L) + 999L) / 1000L else -1L
     val description = when {
@@ -286,50 +295,97 @@ private fun ProblemLine() {
 private fun ServerDialog(onDismiss: () -> Unit) {
     var custom by remember { mutableStateOf("") }
     var invalid by remember { mutableStateOf(false) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        titleContentColor = MaterialTheme.colorScheme.onSurface,
-        textContentColor = MaterialTheme.colorScheme.onSurface,
-        title = { Text("Time server") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Calibrator.ServerChoices.forEach { choice ->
+    var query by remember { mutableStateOf("") }
+    val landscape = isLandscape()
+    // the list is shared with Timemaster; the server in use is shown even if it was removed there
+    val current = Calibrator.server
+    val hosts = Timemaster.servers.map { it.host }
+    val all = if (current in hosts) hosts else listOf(current) + hosts
+    val q = query.trim()
+    val shown = if (q.isEmpty()) all else all.filter {
+        it.contains(q, ignoreCase = true) || (serverNote(it) ?: "").contains(q, ignoreCase = true)
+    }
+    val search: @Composable () -> Unit = {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            label = { Text("Search") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+    val addField: @Composable () -> Unit = {
+        OutlinedTextField(
+            value = custom,
+            onValueChange = {
+                custom = it
+                invalid = false
+            },
+            label = { Text("New server") },
+            singleLine = true,
+            isError = invalid,
+            supportingText = {
+                Text(if (invalid) "That doesn't look like a host name" else "It is added to the list, here and in Timemaster.", fontSize = 11.sp)
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+    val list: @Composable (Modifier) -> Unit = { modifier ->
+        if (shown.isEmpty()) {
+            Text("No server matches.", color = mutedColor(), modifier = Modifier.padding(vertical = 12.dp))
+        } else {
+            LazyColumn(modifier) {
+                items(shown, key = { it }) { host ->
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .clickable {
-                                Calibrator.selectServer(choice.host)
+                                Calibrator.selectServer(host)
                                 onDismiss()
                             }
                             .padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         RadioButton(
-                            selected = choice.host == Calibrator.server,
+                            selected = host == Calibrator.server,
                             onClick = null,
                             colors = RadioButtonDefaults.colors(unselectedColor = mutedColor()),
                         )
                         Spacer(Modifier.width(12.dp))
                         Column {
-                            Text(choice.host, fontFamily = CalMono, fontSize = 14.sp)
-                            Text(choice.note, fontSize = 12.sp, color = mutedColor())
+                            Text(host, fontFamily = CalMono, fontSize = 14.sp)
+                            val note = serverNote(host)
+                            if (note != null) Text(note, fontSize = 12.sp, color = mutedColor())
                         }
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = custom,
-                    onValueChange = {
-                        custom = it
-                        invalid = false
-                    },
-                    label = { Text("Custom server") },
-                    singleLine = true,
-                    isError = invalid,
-                    supportingText = if (invalid) ({ Text("That doesn't look like a host name") }) else null,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+            }
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = !landscape),
+        modifier = if (landscape) Modifier.padding(horizontal = 24.dp).widthIn(max = 640.dp) else Modifier,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurface,
+        title = if (landscape) null else ({ Text("Time server") }),
+        text = {
+            if (landscape) {
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Time server", style = MaterialTheme.typography.titleMedium)
+                        search()
+                        addField()
+                    }
+                    Box(Modifier.weight(1f)) { list(Modifier.heightIn(max = 260.dp)) }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    search()
+                    list(Modifier.heightIn(max = 300.dp))
+                    addField()
+                }
             }
         },
         confirmButton = {
@@ -338,7 +394,7 @@ private fun ServerDialog(onDismiss: () -> Unit) {
                 onClick = {
                     if (Calibrator.selectCustomServer(custom)) onDismiss() else invalid = true
                 },
-            ) { Text("Use custom") }
+            ) { Text("Add and use") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } },
     )

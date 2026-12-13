@@ -3,12 +3,22 @@ package io.github.octy1003.timekeeper
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.SystemClock
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.sqrt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,11 +30,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.net.SocketTimeoutException
-import java.net.UnknownHostException
-import java.util.Locale
-import kotlin.math.max
-import kotlin.math.sqrt
 
 /** One server in the Timemaster list, with everything we know about it. */
 class TmServer(val host: String, enabled: Boolean) {
@@ -33,6 +38,8 @@ class TmServer(val host: String, enabled: Boolean) {
     var problem by mutableStateOf<String?>(null)
     /** the server said DENY or RSTR: we leave it alone until the list is edited or the app restarts */
     var blocked by mutableStateOf(false)
+    /** the stratum it answered with when that was too high to trust (more than 8), else 0 */
+    var ignoredStratum by mutableIntStateOf(0)
     var failures = 0
     /** SystemClock.elapsedRealtime() of our last request, 0 if none yet */
     var lastRequestAt = 0L
@@ -43,6 +50,14 @@ class TmPoint(val host: String, val deltaSec: Double, val errorSec: Double)
 
 /** What pasting a list of servers did: how many were added, and how many lines were ignored as invalid or already known. */
 class AddResult(val added: Int, val ignored: Int)
+
+/** What to write next to a well-known server in a list, null for the rest. */
+fun serverNote(host: String): String? = when {
+    host.endsWith(".ptb.de") -> "PTB, Germany"
+    host.endsWith("nist.gov") -> "NIST, USA"
+    host.endsWith("google.com") -> "Google (smears leap seconds)"
+    else -> providerOf(host)
+}
 
 /** A short name for well-known servers, null for the rest. */
 fun providerOf(host: String): String? = when {
@@ -74,6 +89,8 @@ object Timemaster {
     /** how many answers the histogram keeps (the newest ones) */
     const val HISTORY_MAX = 1000
     private const val MAX_BACKOFF_MS = 15 * 60_000L
+    /** answers from servers with a higher stratum are ignored: 15 and 16 mean "not synchronized" */
+    const val MAX_STRATUM = 8
     private val HostPattern = Regex("^[a-z0-9][a-z0-9.:-]{0,252}$")
 
     private val DefaultHosts = listOf(
@@ -260,50 +277,54 @@ object Timemaster {
 
     // ---- the server list --------------------------------------------------------------------------
 
-    fun toggleServer(server: TmServer) {
-        server.enabled = !server.enabled
-        server.blocked = false
-        listChanged()
-    }
-
-    fun moveServer(server: TmServer, delta: Int) {
-        val from = servers.indexOf(server)
-        val to = from + delta
-        if (from < 0 || to !in servers.indices) return
-        servers.removeAt(from)
-        servers.add(to, server)
-        listChanged()
-    }
-
-    fun removeServer(server: TmServer) {
-        servers.remove(server)
-        listChanged()
-    }
+    fun defaultHosts(): List<String> = DefaultHosts
 
     /**
-     * Adds servers from pasted text, one per line. Empty lines and lines starting with # are skipped,
-     * so are servers that are already in the list; text after a # on a line is a comment.
+     * The new servers in pasted text, one per line, in the order they were written. Empty lines and lines
+     * starting with # are skipped, text after a # on a line is a comment. Invalid lines and servers that are
+     * in [known] (or twice in the text) count as ignored.
      */
-    fun addServers(text: String): AddResult {
-        var added = 0
+    fun parseHosts(text: String, known: Set<String>): Pair<List<String>, Int> {
+        val found = LinkedHashSet<String>()
         var ignored = 0
         for (line in text.lines()) {
             val host = line.substringBefore('#').trim().lowercase(Locale.ROOT)
             if (host.isEmpty()) continue
-            if (!HostPattern.matches(host) || servers.any { it.host == host }) {
-                ignored++
-                continue
-            }
-            servers.add(TmServer(host, true))
-            added++
+            if (!HostPattern.matches(host) || host in known || !found.add(host)) ignored++
         }
-        if (added > 0) listChanged()
-        return AddResult(added, ignored)
+        return found.toList() to ignored
     }
 
-    fun resetServers() {
+    /** Adds pasted servers on top of the list, in the order they were pasted. */
+    fun addServers(text: String): AddResult {
+        val (hosts, ignored) = parseHosts(text, servers.map { it.host }.toSet())
+        if (hosts.isNotEmpty()) {
+            servers.addAll(0, hosts.map { TmServer(it, true) })
+            listChanged()
+        }
+        return AddResult(hosts.size, ignored)
+    }
+
+    /** Makes sure a server is in the list (Calibrate and Timemaster share it). New ones go on top. */
+    fun ensureServer(host: String) {
+        if (servers.any { it.host == host }) return
+        servers.add(0, TmServer(host, true))
+        listChanged()
+    }
+
+    /** Applies an edited list: the order, which servers are on, and which are gone. Known servers keep what we learned. */
+    fun replaceServers(edited: List<Pair<String, Boolean>>) {
+        val old = servers.associateBy { it.host }
+        val next = edited.map { (host, on) ->
+            val server = old[host] ?: TmServer(host, on)
+            if (server.enabled != on) {
+                server.enabled = on
+                server.blocked = false
+            }
+            server
+        }
         servers.clear()
-        DefaultHosts.forEach { servers.add(TmServer(it, true)) }
+        servers.addAll(next)
         listChanged()
     }
 
@@ -370,11 +391,20 @@ object Timemaster {
                 val result = withContext(Dispatchers.IO) {
                     NtpClient.query(server.host, nowElapsedMs = { SystemClock.elapsedRealtime() })
                 }
-                server.failures = 0
-                server.sample = result
-                server.problem = null
-                lastResult = result
-                record(server.host, result)
+                if (result.stratum > MAX_STRATUM) {
+                    // 15 and 16 mean "not synchronized": its time is not to be trusted, so it counts for nothing
+                    server.failures++
+                    server.sample = null
+                    server.ignoredStratum = result.stratum
+                    server.problem = "stratum ${result.stratum}: not synchronized, ignored"
+                } else {
+                    server.failures = 0
+                    server.ignoredStratum = 0
+                    server.sample = result
+                    server.problem = null
+                    lastResult = result
+                    record(server.host, result)
+                }
                 recompute()
             } catch (e: CancellationException) {
                 throw e

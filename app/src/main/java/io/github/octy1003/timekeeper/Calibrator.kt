@@ -7,6 +7,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.Locale
+import kotlin.math.max
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,11 +21,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.net.SocketTimeoutException
-import java.net.UnknownHostException
-import java.util.Locale
-
-data class ServerChoice(val host: String, val note: String)
 
 /**
  * Measures the phone's clock against an NTP server now and then, and keeps the latest result.
@@ -41,14 +40,6 @@ object Calibrator {
     private val BaseIntervalChoicesSec = listOf(30, 64, 300, 900, 3600)
     /** The 15 s option only shows up when it has been switched on in the settings. */
     val intervalChoicesSec: List<Int> get() = if (allowFast) listOf(15) + BaseIntervalChoicesSec else BaseIntervalChoicesSec
-    val ServerChoices = listOf(
-        ServerChoice("ptbtime1.ptb.de", "PTB, Germany"),
-        ServerChoice("ptbtime2.ptb.de", "PTB, Germany"),
-        ServerChoice("ptbtime3.ptb.de", "PTB, Germany"),
-        ServerChoice("time.cloudflare.com", "Cloudflare"),
-        ServerChoice("time.nist.gov", "NIST, USA"),
-        ServerChoice("time.google.com", "Google (smears leap seconds)"),
-    )
 
     // Everything below is Compose state, so screens update by themselves.
     var server by mutableStateOf(DEFAULT_SERVER)
@@ -164,6 +155,8 @@ object Calibrator {
     fun selectCustomServer(input: String): Boolean {
         val host = input.trim().lowercase(Locale.ROOT)
         if (!HostPattern.matches(host)) return false
+        // the list of servers is shared with Timemaster, so a new one shows up there too
+        Timemaster.ensureServer(host)
         selectServer(host)
         return true
     }
