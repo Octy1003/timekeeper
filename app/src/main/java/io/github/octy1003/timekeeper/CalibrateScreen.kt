@@ -82,7 +82,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /** Eyeballed from the mockup. Real specs can replace these in one spot. */
-private object CalDims {
+internal object CalDims {
     val SidePadding = 24.dp
 
     /** The biggest text: the server's hh:mm:ss. */
@@ -96,10 +96,10 @@ private object CalDims {
     val Status: TextUnit = 13.sp
 }
 
-private val CalMono = FontFamily.Monospace
+internal val CalMono = FontFamily.Monospace
 
 @Composable
-private fun mutedColor(): Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
+internal fun mutedColor(): Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
 
 @Composable
 fun CalibrateScreen(modifier: Modifier = Modifier) {
@@ -204,12 +204,20 @@ fun CalibrateScreen(modifier: Modifier = Modifier) {
     if (showZones) ClockZoneDialog(onDismiss = { showZones = false })
     if (showStratum) StratumDialog(sample, onDismiss = { showStratum = false })
     if (showDetails) DetailsDialog(sample, onDismiss = { showDetails = false })
-    if (showFilm) FilmDialog(sample, onDismiss = { showFilm = false })
+    if (showFilm) {
+        FilmDialog(
+            errorNs = sample?.errorNs,
+            syncedAtElapsedMs = sample?.measuredAtElapsedMs,
+            nowMs = { TimeSource.nowMillis() },
+            hold = { Calibrator.hold(it) },
+            onDismiss = { showFilm = false },
+        )
+    }
 }
 
 /** One line of the second text size in a row of the shared height. [onClick] makes it a tap target. */
 @Composable
-private fun SecondText(
+internal fun SecondText(
     text: String,
     color: Color,
     rowHeight: Dp,
@@ -310,12 +318,6 @@ private fun Stopwatch(modifier: Modifier) {
         else -> ((now - last).toFloat() / periodMs).coerceIn(0f, 1f)
     }
     val lit = queued || measuring
-    // lights up at once, and fades back slowly once the hand is home at 12 o'clock
-    val color by animateColorAsState(
-        if (lit) MaterialTheme.colorScheme.primary else mutedColor(),
-        animationSpec = tween(if (lit) 120 else 900),
-        label = "stopwatch",
-    )
     val remainingS = if (next > 0L) ((next - now).coerceAtLeast(0L) + 999L) / 1000L else -1L
     val description = when {
         measuring -> "Measuring now"
@@ -324,17 +326,41 @@ private fun Stopwatch(modifier: Modifier) {
         else -> "Tap to measure now, press and hold to pause."
     }
 
+    StopwatchDial(
+        modifier = modifier,
+        fraction = fraction,
+        lit = lit,
+        description = description,
+        onClick = { Calibrator.measureNow() },
+        onLongClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            Calibrator.selectAutoPaused(!Calibrator.autoPaused)
+        },
+    )
+}
+
+/** The stopwatch itself: a ring and a hand. [lit] colors it with the accent, and it fades back when [lit] ends. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun StopwatchDial(
+    modifier: Modifier,
+    fraction: Float,
+    lit: Boolean,
+    description: String,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    // lights up at once, and fades back slowly once the hand is home at 12 o'clock
+    val color by animateColorAsState(
+        if (lit) MaterialTheme.colorScheme.primary else mutedColor(),
+        animationSpec = tween(if (lit) 120 else 900),
+        label = "stopwatch",
+    )
     Box(
         modifier
             .size(52.dp)
             .clip(CircleShape)
-            .combinedClickable(
-                onClick = { Calibrator.measureNow() },
-                onLongClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    Calibrator.selectAutoPaused(!Calibrator.autoPaused)
-                },
-            )
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
@@ -367,7 +393,7 @@ private fun ProblemLine() {
 }
 
 @Composable
-private fun InfoDialog(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
+internal fun InfoDialog(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -398,21 +424,27 @@ private fun Fact(label: String, value: String, note: String? = null) {
  * Measuring is paused while it's open, so the offset (and with it Δt) stays fixed. The clock keeps running.
  */
 @Composable
-private fun FilmDialog(sample: NtpSample?, onDismiss: () -> Unit) {
+internal fun FilmDialog(
+    errorNs: Long?,
+    syncedAtElapsedMs: Long?,
+    nowMs: () -> Long,
+    hold: (Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
     val view = LocalView.current
     DisposableEffect(Unit) {
         view.keepScreenOn = true
-        Calibrator.hold(true)
+        hold(true)
         onDispose {
             view.keepScreenOn = false
-            Calibrator.hold(false)
+            hold(false)
         }
     }
-    var ms by remember { mutableLongStateOf(TimeSource.nowMillis()) }
+    var ms by remember { mutableLongStateOf(nowMs()) }
     var elapsed by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(Unit) {
         while (true) withFrameMillis {
-            ms = TimeSource.nowMillis()
+            ms = nowMs()
             elapsed = SystemClock.elapsedRealtime()
         }
     }
@@ -422,8 +454,8 @@ private fun FilmDialog(sample: NtpSample?, onDismiss: () -> Unit) {
     val milli = Math.floorMod(ms, 1000L).toInt()
     val hm = String.format(Locale.ROOT, "%02d:%02d", secondOfDay / 3600, secondOfDay % 3600 / 60)
     val sec = String.format(Locale.ROOT, "%02d.%03d", secondOfDay % 60, milli)
-    val (errorWhole, errorFrac) = errorParts(sample)
-    val ageLabel = if (sample == null) "not synced" else ageText(elapsed - sample.measuredAtElapsedMs) + " ago"
+    val (errorWhole, errorFrac) = errorPartsNs(errorNs)
+    val ageLabel = if (syncedAtElapsedMs == null) "not synced" else ageText(elapsed - syncedAtElapsedMs) + " ago"
     val topLine = "$hm  ${formatOffset(zone.rules.getOffset(Instant.ofEpochMilli(ms)))}  $ageLabel"
 
     Dialog(
@@ -530,11 +562,15 @@ private fun DetailsDialog(sample: NtpSample?, onDismiss: () -> Unit) {
 
 /** Server time with milliseconds. Redraws every frame from local math only, so it costs no network. */
 @Composable
-private fun BigClock(modifier: Modifier = Modifier, onMillisClick: () -> Unit = {}) {
-    var ms by remember { mutableLongStateOf(TimeSource.nowMillis()) }
+internal fun BigClock(
+    modifier: Modifier = Modifier,
+    onMillisClick: () -> Unit = {},
+    nowMs: () -> Long = { TimeSource.nowMillis() },
+) {
+    var ms by remember { mutableLongStateOf(nowMs()) }
     LaunchedEffect(Unit) {
         while (true) {
-            withFrameMillis { ms = TimeSource.nowMillis() }
+            withFrameMillis { ms = nowMs() }
         }
     }
     val offsetSec = ClockZone.zone().rules.getOffset(Instant.ofEpochMilli(ms)).totalSeconds
@@ -707,7 +743,7 @@ private fun IntervalDialog(onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun ClockZoneDialog(onDismiss: () -> Unit) {
+internal fun ClockZoneDialog(onDismiss: () -> Unit) {
     val now = remember { TimeSource.now() }
     val zones = remember { ZoneCatalog.sortedBy { zoneInfo(it, now).std.totalSeconds } }
     val phone = java.time.ZoneId.systemDefault()
@@ -757,14 +793,14 @@ private fun ClockZoneDialog(onDismiss: () -> Unit) {
     )
 }
 
-private fun intervalShort(sec: Int): String = when {
+internal fun intervalShort(sec: Int): String = when {
     sec < 60 -> "$sec s"
     sec < 3600 -> "${sec / 60} min"
     else -> "${sec / 3600} h"
 }
 
 /** Whole units only: 2 min starts when two full minutes have passed. */
-private fun ageText(ms: Long): String {
+internal fun ageText(ms: Long): String {
     val s = ms.coerceAtLeast(0L) / 1000L
     return when {
         s < 60 -> "$s s"
@@ -784,16 +820,20 @@ private fun intervalLabel(sec: Int): String = when (sec) {
 }
 
 /** Positive means the phone is AHEAD of the server (the opposite sign of the NTP offset). Split at the point. */
-private fun deltaParts(s: NtpSample?): Pair<String, String> {
-    if (s == null) return "+–" to ".–––"
-    val ms = Math.floorDiv(-s.offsetNs + 500_000L, 1_000_000L)
+private fun deltaParts(s: NtpSample?): Pair<String, String> = deltaPartsNs(s?.offsetNs)
+
+internal fun deltaPartsNs(offsetNs: Long?): Pair<String, String> {
+    if (offsetNs == null) return "+–" to ".–––"
+    val ms = Math.floorDiv(-offsetNs + 500_000L, 1_000_000L)
     val sign = if (ms < 0) "-" else "+"
     val a = abs(ms)
     return "$sign${a / 1000}" to String.format(Locale.ROOT, ".%03d", a % 1000)
 }
 
-private fun errorParts(s: NtpSample?): Pair<String, String> {
-    if (s == null) return "±–" to ".–––"
-    val ms = (s.errorNs + 500_000L) / 1_000_000L
+private fun errorParts(s: NtpSample?): Pair<String, String> = errorPartsNs(s?.errorNs)
+
+internal fun errorPartsNs(errorNs: Long?): Pair<String, String> {
+    if (errorNs == null) return "±–" to ".–––"
+    val ms = (errorNs + 500_000L) / 1_000_000L
     return "±${ms / 1000}" to String.format(Locale.ROOT, ".%03d", ms % 1000)
 }

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Speed
@@ -42,6 +43,7 @@ class MainActivity : ComponentActivity() {
         ViewSettings.init(applicationContext)
         AppIcon.init(applicationContext)
         Calibrator.init(applicationContext)
+        Timemaster.init(applicationContext)
         setContent { ClockTheme { App() } }
     }
 
@@ -49,10 +51,12 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         Calibrator.start()
+        Timemaster.setAppVisible(true)
     }
 
     override fun onStop() {
         Calibrator.stop()
+        Timemaster.setAppVisible(false)
         super.onStop()
     }
 }
@@ -62,6 +66,7 @@ private data class Tab(val label: String, val icon: ImageVector)
 private val Tabs = listOf(
     Tab("Timezones", Icons.Filled.Public),
     Tab("Calibrate", Icons.Filled.Speed),
+    Tab("Timemaster", Icons.Filled.Dns),
     Tab("About", Icons.Filled.Info),
 )
 
@@ -117,6 +122,7 @@ private fun Screen(selected: Int, modifier: Modifier) {
     when (selected) {
         0 -> TimezonesScreen(modifier)
         1 -> CalibrateScreen(modifier)
+        2 -> TimemasterScreen(modifier)
         else -> AboutScreen(modifier)
     }
 }

@@ -1,0 +1,402 @@
+package io.github.octy1003.timekeeper
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.os.SystemClock
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.Locale
+import kotlin.math.max
+import kotlin.math.sqrt
+
+/** One server in the Timemaster list, with everything we know about it. */
+class TmServer(val host: String, enabled: Boolean) {
+    var enabled by mutableStateOf(enabled)
+    var sample by mutableStateOf<NtpSample?>(null)
+    var problem by mutableStateOf<String?>(null)
+    /** the server said DENY or RSTR: we leave it alone until the list is edited or the app restarts */
+    var blocked by mutableStateOf(false)
+    var failures = 0
+    /** SystemClock.elapsedRealtime() of our last request, 0 if none yet */
+    var lastRequestAt = 0L
+}
+
+/** The combined answer of all servers. Offset is server minus phone, like [NtpSample.offsetNs]. */
+data class Combined(val offsetNs: Long, val errorNs: Long, val used: Int, val total: Int)
+
+/**
+ * Asks many NTP servers one after the other and combines the answers.
+ *
+ * - Only runs while the Timemaster tab is open and the app is on screen.
+ * - [perServerSec] is how often each single server is asked (never below 15 s). With N servers a request
+ *   goes out every perServerSec / N seconds, so every server still sees the same polite rate.
+ * - Doesn't touch [TimeSource]: Calibrate keeps its own server, Timemaster is experimental for now.
+ */
+object Timemaster {
+    const val MIN_GAP_MS = 15_000L
+    private const val MAX_BACKOFF_MS = 15 * 60_000L
+    private val HostPattern = Regex("^[a-z0-9][a-z0-9.:-]{0,252}$")
+
+    private val DefaultHosts = listOf(
+        "ptbtime1.ptb.de", "ptbtime2.ptb.de", "ptbtime3.ptb.de",
+        "time.cloudflare.com", "time.nist.gov", "time.google.com",
+        "time.windows.com", "time.apple.com", "time.facebook.com", "time.aws.com", "ntp.se",
+    )
+
+    val servers = mutableStateListOf<TmServer>()
+    var perServerSec by mutableIntStateOf(30)
+        private set
+    /** "stopped": nothing is asked, the screen keeps showing what it has */
+    var requestsPaused by mutableStateOf(false)
+        private set
+    /** how often the displayed Δt updates, in ms. 0 means after every request. */
+    var displayIntervalMs by mutableIntStateOf(5000)
+        private set
+
+    /** the server the next (or just sent) request goes to; the dot in the list follows this */
+    var activeHost by mutableStateOf<String?>(null)
+        private set
+    /** the last answer of any server */
+    var lastResult by mutableStateOf<NtpSample?>(null)
+        private set
+    /** the newest combined estimate, and the one the screen currently shows */
+    var combined by mutableStateOf<Combined?>(null)
+        private set
+    var shown by mutableStateOf<Combined?>(null)
+        private set
+    /** SystemClock.elapsedRealtime() when [shown] last changed, 0 if never */
+    var shownAt by mutableLongStateOf(0L)
+        private set
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    private val displayWake = Channel<Unit>(Channel.CONFLATED)
+    private var job: Job? = null
+    private var screenOpen = false
+    private var appVisible = false
+    private var held = false
+    private var holdToken = 0
+    private var prefs: SharedPreferences? = null
+
+    val enabledServers: List<TmServer> get() = servers.filter { it.enabled }
+    private val askable: List<TmServer> get() = servers.filter { it.enabled && !it.blocked }
+
+    /** ms between two requests, as long as the list stays the same */
+    val stepMs: Long get() = (perServerSec * 1000L / askable.size.coerceAtLeast(1)).coerceAtLeast(250L)
+
+    /** The offset the Timemaster clock applies to the phone's time, in ms. */
+    val shownOffsetMs: Long get() = shown?.let { Math.floorDiv(it.offsetNs + 500_000L, 1_000_000L) } ?: 0L
+
+    fun init(context: Context) {
+        if (prefs != null) return
+        val p = context.applicationContext.getSharedPreferences("timekeeper", Context.MODE_PRIVATE)
+        prefs = p
+        perServerSec = p.getInt("tmPerServerSec", 30).coerceAtLeast(15)
+        requestsPaused = p.getBoolean("tmPaused", false)
+        displayIntervalMs = p.getInt("tmDisplayMs", 5000).coerceAtLeast(0)
+        val saved = p.getString("tmServers", null)
+        servers.clear()
+        if (saved == null) {
+            DefaultHosts.forEach { servers.add(TmServer(it, true)) }
+        } else {
+            saved.lines().filter { it.isNotBlank() }.forEach { line ->
+                val parts = line.split('|')
+                if (HostPattern.matches(parts[0])) servers.add(TmServer(parts[0], parts.getOrNull(1) != "0"))
+            }
+        }
+    }
+
+    // ---- when to run ------------------------------------------------------------------------------
+
+    fun setScreenOpen(value: Boolean) {
+        screenOpen = value
+        reconcile()
+    }
+
+    fun setAppVisible(value: Boolean) {
+        appVisible = value
+        reconcile()
+    }
+
+    private fun reconcile() {
+        if (screenOpen && appVisible) {
+            if (job?.isActive != true) {
+                job = scope.launch {
+                    coroutineScope {
+                        launch { requestLoop() }
+                        launch { displayLoop() }
+                    }
+                }
+            }
+        } else {
+            job?.cancel()
+            job = null
+            activeHost = null
+        }
+    }
+
+    /** Pauses requests while the film view is open, so the numbers stay put. Resumes after a short grace period. */
+    fun hold(value: Boolean) {
+        val token = ++holdToken
+        if (value) {
+            held = true
+            wake.trySend(Unit)
+        } else {
+            scope.launch {
+                delay(1500)
+                if (token == holdToken) {
+                    held = false
+                    wake.trySend(Unit)
+                }
+            }
+        }
+    }
+
+    // ---- settings ---------------------------------------------------------------------------------
+
+    fun selectPerServerSec(sec: Int) {
+        perServerSec = sec.coerceAtLeast(15)
+        prefs?.edit()?.putInt("tmPerServerSec", perServerSec)?.apply()
+        wake.trySend(Unit)
+    }
+
+    fun selectRequestsPaused(value: Boolean) {
+        requestsPaused = value
+        prefs?.edit()?.putBoolean("tmPaused", value)?.apply()
+        wake.trySend(Unit)
+    }
+
+    fun selectDisplayIntervalMs(ms: Int) {
+        displayIntervalMs = ms.coerceAtLeast(0)
+        prefs?.edit()?.putInt("tmDisplayMs", displayIntervalMs)?.apply()
+        displayWake.trySend(Unit)
+        if (displayIntervalMs == 0) publish()
+    }
+
+    /** Shows the newest combined estimate right now. */
+    fun publishNow() = publish()
+
+    // ---- the server list --------------------------------------------------------------------------
+
+    fun toggleServer(server: TmServer) {
+        server.enabled = !server.enabled
+        server.blocked = false
+        listChanged()
+    }
+
+    fun moveServer(server: TmServer, delta: Int) {
+        val from = servers.indexOf(server)
+        val to = from + delta
+        if (from < 0 || to !in servers.indices) return
+        servers.removeAt(from)
+        servers.add(to, server)
+        listChanged()
+    }
+
+    fun removeServer(server: TmServer) {
+        servers.remove(server)
+        listChanged()
+    }
+
+    /** Returns false when the text isn't a host name or address, or the server is already in the list. */
+    fun addServer(input: String): Boolean {
+        val host = input.trim().lowercase(Locale.ROOT)
+        if (!HostPattern.matches(host) || servers.any { it.host == host }) return false
+        servers.add(TmServer(host, true))
+        listChanged()
+        return true
+    }
+
+    fun resetServers() {
+        servers.clear()
+        DefaultHosts.forEach { servers.add(TmServer(it, true)) }
+        listChanged()
+    }
+
+    private fun listChanged() {
+        prefs?.edit()?.putString("tmServers", servers.joinToString("\n") { "${it.host}|${if (it.enabled) 1 else 0}" })?.apply()
+        recompute()
+        wake.trySend(Unit)
+    }
+
+    // ---- the loops --------------------------------------------------------------------------------
+
+    private fun nextAllowed(s: TmServer): Long {
+        if (s.lastRequestAt == 0L) return 0L
+        val base = perServerSec * 1000L
+        val backoff = (base shl s.failures.coerceAtMost(4)).coerceAtMost(max(base, MAX_BACKOFF_MS))
+        return s.lastRequestAt + max(MIN_GAP_MS, backoff)
+    }
+
+    private suspend fun requestLoop() {
+        var lastHost: String? = null
+        while (true) {
+            val list = askable
+            if (held || requestsPaused || list.isEmpty()) {
+                activeHost = null
+                wake.receive()
+                continue
+            }
+            val now = SystemClock.elapsedRealtime()
+            val start = (list.indexOfFirst { it.host == lastHost } + 1) % list.size
+            val ordered = list.drop(start) + list.take(start)
+            val pick = ordered.firstOrNull { now >= nextAllowed(it) }
+            if (pick == null) {
+                val soonest = ordered.minOf { nextAllowed(it) }
+                withTimeoutOrNull((soonest - now).coerceAtLeast(50L)) { wake.receive() }
+                continue
+            }
+            lastHost = pick.host
+            activeHost = pick.host
+            query(pick)
+            delay(stepMs)
+        }
+    }
+
+    private fun query(server: TmServer) {
+        server.lastRequestAt = SystemClock.elapsedRealtime()
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    NtpClient.query(server.host, nowElapsedMs = { SystemClock.elapsedRealtime() })
+                }
+                server.failures = 0
+                server.sample = result
+                server.problem = null
+                lastResult = result
+                recompute()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: NtpException) {
+                when (e.kiss) {
+                    "DENY", "RSTR" -> {
+                        server.blocked = true
+                        server.problem = "refused us (${e.kiss})"
+                    }
+                    "RATE" -> {
+                        server.failures += 2
+                        server.problem = "says slow down (RATE)"
+                    }
+                    else -> {
+                        server.failures++
+                        server.problem = e.message
+                    }
+                }
+                recompute()
+            } catch (e: Exception) {
+                server.failures++
+                server.problem = when (e) {
+                    is UnknownHostException -> "can't find it (offline?)"
+                    is SocketTimeoutException -> "no answer"
+                    else -> e.message ?: "failed"
+                }
+            }
+        }
+    }
+
+    private suspend fun displayLoop() {
+        while (true) {
+            val every = displayIntervalMs
+            if (every <= 0) {
+                displayWake.receive()
+                continue
+            }
+            val woke = withTimeoutOrNull(every.toLong()) { displayWake.receive() } != null
+            if (!woke) publish()
+        }
+    }
+
+    private fun recompute() {
+        val now = SystemClock.elapsedRealtime()
+        // answers older than this don't count any more
+        val maxAge = max(90_000L, perServerSec * 3000L)
+        val fresh = servers
+            .filter { it.enabled && !it.blocked }
+            .mapNotNull { it.sample }
+            .filter { now - it.measuredAtElapsedMs <= maxAge }
+        combined = Estimator.combine(fresh)
+        if (displayIntervalMs <= 0 || shown == null) publish()
+    }
+
+    private fun publish() {
+        val c = combined ?: return
+        shown = c
+        shownAt = SystemClock.elapsedRealtime()
+    }
+}
+
+/**
+ * How the answers of many servers become one number.
+ *
+ * This is a first draft so the screen has something to show. The real formula is to be written and then
+ * replaces [combine], nothing else depends on how it works.
+ *
+ * The draft: (1) keep the servers whose error intervals agree with the majority (Marzullo's algorithm,
+ * the same idea NTP uses to throw out "falsetickers"), (2) average the rest, weighted by 1/error²,
+ * (3) report an error that is at least as big as how much the kept servers disagree with each other,
+ * because their errors aren't independent.
+ */
+object Estimator {
+    fun combine(samples: List<NtpSample>): Combined? {
+        if (samples.isEmpty()) return null
+        val total = samples.size
+        val kept = if (total >= 3) majority(samples) else samples
+
+        var sumW = 0.0
+        var sumWO = 0.0
+        for (s in kept) {
+            val e = max(s.errorNs, 500_000L) / 1e9 // seconds, never below 0.5 ms
+            val w = 1.0 / (e * e)
+            sumW += w
+            sumWO += w * s.offsetNs / 1e9
+        }
+        val offset = sumWO / sumW
+        val formal = sqrt(1.0 / sumW)
+        val spread = (kept.maxOf { it.offsetNs } - kept.minOf { it.offsetNs }) / 2e9
+        val error = max(max(formal, spread), 0.001)
+        return Combined((offset * 1e9).toLong(), (error * 1e9).toLong(), kept.size, total)
+    }
+
+    /** The servers whose error interval contains the middle of the place where most intervals overlap. */
+    private fun majority(samples: List<NtpSample>): List<NtpSample> {
+        val events = ArrayList<Pair<Long, Int>>()
+        for (s in samples) {
+            val e = max(s.errorNs, 500_000L)
+            events.add((s.offsetNs - e) to 1)
+            events.add((s.offsetNs + e) to -1)
+        }
+        events.sortWith(compareBy({ it.first }, { -it.second })) // starts before ends at the same value
+        var count = 0
+        var best = 0
+        var lo = 0L
+        var hi = 0L
+        for (k in 0 until events.size - 1) {
+            count += events[k].second
+            if (count > best) {
+                best = count
+                lo = events[k].first
+                hi = events[k + 1].first
+            }
+        }
+        if (best * 2 <= samples.size) return samples // no real agreement: keep everyone
+        val mid = (lo + hi) / 2
+        return samples.filter { kotlin.math.abs(it.offsetNs - mid) <= max(it.errorNs, 500_000L) }
+    }
+}

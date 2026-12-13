@@ -1,0 +1,514 @@
+package io.github.octy1003.timekeeper
+
+import android.os.SystemClock
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.BaselineShift
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.input.KeyboardType
+import kotlinx.coroutines.delay
+import java.util.Locale
+import kotlin.math.roundToInt
+
+/** Height of one server row, in dp. The dot slides in steps of this size. */
+private const val ServerRowDp = 24
+
+@Composable
+fun TimemasterScreen(modifier: Modifier = Modifier) {
+    // measuring happens only while this tab is open (and the app is on screen)
+    DisposableEffect(Unit) {
+        Timemaster.setScreenOpen(true)
+        onDispose { Timemaster.setScreenOpen(false) }
+    }
+    var showEditor by remember { mutableStateOf(false) }
+    var showRate by remember { mutableStateOf(false) }
+    var showDisplay by remember { mutableStateOf(false) }
+    var showZones by remember { mutableStateOf(false) }
+    var showFilm by rememberSaveable { mutableStateOf(false) }
+
+    val density = LocalDensity.current
+    val rowHeight = with(density) { (CalDims.Second * 1.3f).toDp() }
+    // The clock's width, measured up front (with the theme's letter spacing) so the first frame is already right.
+    val measurer = rememberTextMeasurer()
+    val baseStyle = LocalTextStyle.current
+    val clockWidth = remember(density, baseStyle) {
+        val big = measurer.measure("00:00:00", baseStyle.merge(TextStyle(fontSize = CalDims.Clock, fontFamily = CalMono, fontWeight = FontWeight.SemiBold)), maxLines = 1, softWrap = false).size.width
+        val small = measurer.measure(".000", baseStyle.merge(TextStyle(fontSize = CalDims.Second, fontFamily = CalMono, fontWeight = FontWeight.SemiBold)), maxLines = 1, softWrap = false).size.width
+        with(density) { (big + small).toDp() }
+    }
+    val shown = Timemaster.shown
+    val offsetNow = ClockZone.zone().rules.getOffset(TimeSource.now())
+    val clockNow: () -> Long = { System.currentTimeMillis() + Timemaster.shownOffsetMs }
+
+    Column(
+        modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = CalDims.SidePadding, vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("Timemaster", fontSize = 36.sp, fontFamily = CalMono, fontWeight = FontWeight.Bold, maxLines = 1)
+        Spacer(Modifier.height(18.dp))
+        ServerSection(onEdit = { showEditor = true }, onRate = { showRate = true })
+        Spacer(Modifier.height(26.dp))
+        FormulaLine()
+        Spacer(Modifier.height(14.dp))
+
+        Column(Modifier.width(clockWidth)) {
+            BigClock(onMillisClick = { showFilm = true }, nowMs = clockNow)
+            Spacer(Modifier.height(6.dp))
+            Box(Modifier.fillMaxWidth().height(rowHeight * 2)) {
+                Column(Modifier.align(Alignment.CenterStart)) {
+                    val zoneText = formatOffset(offsetNow)
+                    SecondText(zoneText, mutedColor(), rowHeight, Alignment.CenterStart, shrink = zoneText.length > 7) { showZones = true }
+                    SecondText(displayLabel(Timemaster.displayIntervalMs), mutedColor(), rowHeight, Alignment.CenterStart) { showDisplay = true }
+                }
+                TimemasterStopwatch(Modifier.align(Alignment.Center))
+                Column(Modifier.align(Alignment.CenterEnd), horizontalAlignment = Alignment.End) {
+                    val (deltaWhole, deltaFrac) = deltaPartsNs(shown?.offsetNs)
+                    val (errorWhole, errorFrac) = errorPartsNs(shown?.errorNs)
+                    SecondText(deltaWhole + deltaFrac, MaterialTheme.colorScheme.onSurface, rowHeight, Alignment.CenterEnd)
+                    SecondText(errorWhole + errorFrac, mutedColor(), rowHeight, Alignment.CenterEnd)
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+
+    if (showEditor) ServerEditorDialog(onDismiss = { showEditor = false })
+    if (showRate) RateDialog(onDismiss = { showRate = false })
+    if (showDisplay) DisplayDialog(onDismiss = { showDisplay = false })
+    if (showZones) ClockZoneDialog(onDismiss = { showZones = false })
+    if (showFilm) {
+        FilmDialog(
+            errorNs = shown?.errorNs,
+            syncedAtElapsedMs = Timemaster.lastResult?.measuredAtElapsedMs,
+            nowMs = clockNow,
+            hold = { Timemaster.hold(it) },
+            onDismiss = { showFilm = false },
+        )
+    }
+}
+
+/** "live" when it follows every request, otherwise the interval: 5 s, 0.5 s... */
+private fun displayLabel(ms: Int): String = when {
+    ms <= 0 -> "live"
+    ms % 1000 == 0 -> "${ms / 1000} s"
+    else -> String.format(Locale.ROOT, "%.1f s", ms / 1000.0)
+}
+
+// ---- the server list --------------------------------------------------------------------------------
+
+@Composable
+private fun ServerSection(onEdit: () -> Unit, onRate: () -> Unit) {
+    val enabled = Timemaster.enabledServers
+    val landscape = isLandscape()
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    // as many rows as fit; sideways there is less height
+    val pageSize = if (landscape) 3 else ((screenHeightDp * 0.12f) / ServerRowDp).toInt().coerceIn(3, 6)
+    val pages = ((enabled.size + pageSize - 1) / pageSize).coerceAtLeast(1)
+    val activeIdx = enabled.indexOfFirst { it.host == Timemaster.activeHost }
+
+    var shownPage by remember { mutableIntStateOf(0) }
+    val page = shownPage.coerceIn(0, pages - 1)
+    val density = LocalDensity.current
+    val rowPx = with(density) { ServerRowDp.dp.toPx() }
+    val dotPx = with(density) { 8.dp.toPx() }
+    val dotX = with(density) { 10.dp.roundToPx() }
+    val dotY = remember { Animatable(0f) }
+    val dotAlpha = remember { Animatable(0f) }
+    val hopMs = (Timemaster.stepMs * 0.6f).toInt().coerceIn(150, 700)
+
+    // The dot slides to the server being asked, easing in and out. When the next server is on the next page,
+    // the dot fades out, the names switch, and a new dot fades in at the top.
+    LaunchedEffect(activeIdx, pageSize) {
+        if (activeIdx < 0) {
+            dotAlpha.animateTo(0f, tween(250))
+            return@LaunchedEffect
+        }
+        val targetPage = activeIdx / pageSize
+        val targetY = (activeIdx % pageSize) * rowPx + (rowPx - dotPx) / 2f
+        if (targetPage != shownPage || dotAlpha.value == 0f) {
+            if (dotAlpha.value > 0f) dotAlpha.animateTo(0f, tween(200))
+            shownPage = targetPage
+            dotY.snapTo(targetY)
+            dotAlpha.animateTo(1f, tween(250))
+        } else {
+            dotY.animateTo(targetY, tween(hopMs, easing = FastOutSlowInEasing))
+        }
+    }
+
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(MaterialTheme.colorScheme.primary)
+                    .clickable(onClick = onEdit)
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+            ) {
+                Text("NTP servers", fontSize = 15.sp, fontFamily = CalMono, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary, maxLines = 1)
+            }
+            Text(
+                if (enabled.size == 1) "1 server" else "${enabled.size} servers",
+                fontSize = 15.sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor(), maxLines = 1,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        Box(Modifier.fillMaxWidth().height(ServerRowDp.dp * pageSize)) {
+            Column {
+                enabled.drop(page * pageSize).take(pageSize).forEach { server ->
+                    Row(Modifier.fillMaxWidth().height(ServerRowDp.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Spacer(Modifier.width(28.dp))
+                        Text(
+                            server.host,
+                            modifier = Modifier.weight(1f),
+                            fontSize = 15.sp, fontFamily = CalMono, fontWeight = FontWeight.Bold,
+                            color = if (server.blocked) mutedColor() else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            stratumText(server),
+                            fontSize = 13.sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor(), maxLines = 1,
+                        )
+                    }
+                }
+            }
+            Box(
+                Modifier
+                    .offset { IntOffset(dotX, dotY.value.roundToInt()) }
+                    .graphicsLayer { alpha = dotAlpha.value }
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary),
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
+                    .padding(horizontal = 10.dp, vertical = 3.dp),
+            ) {
+                Text("${page + 1}/$pages", fontSize = 12.sp, fontFamily = CalMono, fontWeight = FontWeight.Bold, color = mutedColor(), maxLines = 1)
+            }
+            Spacer(Modifier.width(28.dp))
+            Box(Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onRate).padding(vertical = 4.dp, horizontal = 4.dp)) {
+                Text(rateLabel(), fontSize = 15.sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor(), maxLines = 1)
+            }
+        }
+    }
+}
+
+private fun stratumText(server: TmServer): String {
+    val s = server.sample
+    return when {
+        server.blocked -> "refused"
+        s != null -> "Stratum ${s.stratum}"
+        server.problem != null -> "no answer"
+        else -> "Stratum –"
+    }
+}
+
+/** "1.2 s/request": how often one request goes out, whichever server it's for. */
+private fun rateLabel(): String {
+    if (Timemaster.requestsPaused) return "stopped"
+    val n = Timemaster.enabledServers.count { !it.blocked }
+    if (n == 0) return "–"
+    return String.format(Locale.ROOT, "%.1f s/request", Timemaster.perServerSec / n.toDouble())
+}
+
+// ---- the middle section -----------------------------------------------------------------------------
+
+/** Δt_i = ( −0.339 ± 0.339 ) s: the newest single answer, from whichever server was asked last. */
+@Composable
+private fun FormulaLine() {
+    val s = Timemaster.lastResult
+    val outer = 18.sp
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            buildAnnotatedString {
+                append("Δt")
+                withStyle(SpanStyle(baselineShift = BaselineShift.Subscript, fontSize = outer * 0.618f)) { append("i") }
+                append(" =(")
+            },
+            fontSize = outer, fontFamily = CalMono, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
+        )
+        Spacer(Modifier.width(4.dp))
+        Box(
+            Modifier
+                .clip(RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.primary)
+                .padding(horizontal = 10.dp, vertical = 3.dp),
+        ) {
+            Text(
+                if (s == null) "–.––– ± –.–––" else String.format(Locale.ROOT, "%+.3f ± %.3f", -s.offsetNs / 1e9, s.errorNs / 1e9),
+                fontSize = 15.sp, fontFamily = CalMono, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary,
+                maxLines = 1, softWrap = false,
+            )
+        }
+        Spacer(Modifier.width(4.dp))
+        Text(") s", fontSize = outer, fontFamily = CalMono, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+    }
+}
+
+/** Its lap is how often the displayed Δt updates. Always lit. Tap: update now. Press and hold: stop or resume asking. */
+@Composable
+private fun TimemasterStopwatch(modifier: Modifier) {
+    val rate = ViewSettings.dialRefreshMs
+    val haptics = LocalHapticFeedback.current
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(rate) {
+        if (rate <= 0) {
+            while (true) withFrameMillis { now = SystemClock.elapsedRealtime() }
+        } else {
+            while (true) {
+                now = SystemClock.elapsedRealtime()
+                delay(rate.toLong())
+            }
+        }
+    }
+    val periodMs = (if (Timemaster.displayIntervalMs <= 0) Timemaster.stepMs else Timemaster.displayIntervalMs.toLong()).coerceAtLeast(1L)
+    val shownAt = Timemaster.shownAt
+    val fraction = if (shownAt == 0L) 0f else ((now - shownAt).toFloat() / periodMs).coerceIn(0f, 1f)
+    val description = if (Timemaster.requestsPaused) {
+        "Asking servers is stopped. Tap to update the display now, press and hold to resume."
+    } else {
+        "Time until the displayed offset updates. Tap to update now, press and hold to stop asking servers."
+    }
+    StopwatchDial(
+        modifier = modifier,
+        fraction = fraction,
+        lit = true,
+        description = description,
+        onClick = { Timemaster.publishNow() },
+        onLongClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            Timemaster.selectRequestsPaused(!Timemaster.requestsPaused)
+        },
+    )
+}
+
+// ---- dialogs ----------------------------------------------------------------------------------------
+
+@Composable
+private fun ServerEditorDialog(onDismiss: () -> Unit) {
+    var input by remember { mutableStateOf("") }
+    var invalid by remember { mutableStateOf(false) }
+    InfoDialog("NTP servers", onDismiss) {
+        Text("Tick the servers to ask. The order is the order they are asked in.", fontSize = 12.sp, color = mutedColor())
+        Timemaster.servers.toList().forEach { server ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(
+                    checked = server.enabled,
+                    onCheckedChange = { Timemaster.toggleServer(server) },
+                    colors = CheckboxDefaults.colors(uncheckedColor = mutedColor()),
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(server.host, fontFamily = CalMono, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val problem = server.problem
+                    if (problem != null) Text(problem, fontSize = 11.sp, color = mutedColor())
+                }
+                TextButton(onClick = { Timemaster.moveServer(server, -1) }, contentPadding = PaddingValues(0.dp), modifier = Modifier.width(34.dp)) { Text("▲") }
+                TextButton(onClick = { Timemaster.moveServer(server, 1) }, contentPadding = PaddingValues(0.dp), modifier = Modifier.width(34.dp)) { Text("▼") }
+                TextButton(onClick = { Timemaster.removeServer(server) }, contentPadding = PaddingValues(0.dp), modifier = Modifier.width(34.dp)) { Text("✕") }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = input,
+                onValueChange = {
+                    input = it
+                    invalid = false
+                },
+                label = { Text("Add a server") },
+                singleLine = true,
+                isError = invalid,
+                supportingText = if (invalid) ({ Text("Not a host name, or already in the list") }) else null,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                enabled = input.isNotBlank(),
+                onClick = {
+                    if (Timemaster.addServer(input)) input = "" else invalid = true
+                },
+            ) { Text("Add") }
+        }
+        TextButton(onClick = { Timemaster.resetServers() }) { Text("Reset to the default list") }
+    }
+}
+
+@Composable
+private fun RateDialog(onDismiss: () -> Unit) {
+    val allowFast = Calibrator.allowFast
+    val choices = remember(allowFast) { (if (allowFast) listOf(15) else emptyList()) + listOf(30, 60, 300, 900) }
+    val n = Timemaster.enabledServers.count { !it.blocked }
+    InfoDialog("Ask each server every…", onDismiss) {
+        choices.forEach { sec ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { Timemaster.selectPerServerSec(sec) }
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = sec == Timemaster.perServerSec,
+                    onClick = null,
+                    colors = RadioButtonDefaults.colors(unselectedColor = mutedColor()),
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(if (sec == 30) "${intervalShort(sec)}  (default)" else intervalShort(sec), fontFamily = CalMono, fontSize = 14.sp)
+            }
+        }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { Timemaster.selectRequestsPaused(!Timemaster.requestsPaused) }
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(
+                checked = Timemaster.requestsPaused,
+                onCheckedChange = null,
+                colors = CheckboxDefaults.colors(uncheckedColor = mutedColor()),
+            )
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text("Stopped", fontFamily = CalMono, fontSize = 14.sp)
+                Text("Nothing is asked. Press and hold the stopwatch to switch this.", fontSize = 12.sp, color = mutedColor())
+            }
+        }
+        val perRequest = if (n == 0) "–" else String.format(Locale.ROOT, "%.1f s", Timemaster.perServerSec / n.toDouble())
+        Text(
+            "Every server is asked at this rate, so with $n servers a request goes out every $perRequest. " +
+                "Never faster than every 15 s per server. Only asks while this tab is open.",
+            fontSize = 12.sp,
+            color = mutedColor(),
+        )
+    }
+}
+
+@Composable
+private fun DisplayDialog(onDismiss: () -> Unit) {
+    val presets = listOf(0 to "After every request", 1000 to "1 s", 5000 to "5 s", 10_000 to "10 s")
+    val current = Timemaster.displayIntervalMs
+    val isCustom = presets.none { it.first == current }
+    var custom by remember { mutableStateOf(if (isCustom) String.format(Locale.ROOT, "%.1f", current / 1000.0) else "") }
+    var invalid by remember { mutableStateOf(false) }
+    InfoDialog("Update the display…", onDismiss) {
+        presets.forEach { (ms, label) ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        Timemaster.selectDisplayIntervalMs(ms)
+                        onDismiss()
+                    }
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selected = ms == current, onClick = null, colors = RadioButtonDefaults.colors(unselectedColor = mutedColor()))
+                Spacer(Modifier.width(12.dp))
+                Text(label, fontFamily = CalMono, fontSize = 14.sp)
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(selected = isCustom, onClick = null, colors = RadioButtonDefaults.colors(unselectedColor = mutedColor()))
+            Spacer(Modifier.width(4.dp))
+            OutlinedTextField(
+                value = custom,
+                onValueChange = {
+                    custom = it
+                    invalid = false
+                },
+                label = { Text("Custom (seconds)") },
+                singleLine = true,
+                isError = invalid,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                enabled = custom.isNotBlank(),
+                onClick = {
+                    val seconds = custom.replace(',', '.').toDoubleOrNull()
+                    if (seconds != null && seconds >= 0.1 && seconds <= 3600.0) {
+                        Timemaster.selectDisplayIntervalMs((seconds * 1000).roundToInt())
+                        onDismiss()
+                    } else {
+                        invalid = true
+                    }
+                },
+            ) { Text("Use") }
+        }
+        Text(
+            "How often the big offset on this screen takes the newest combined result. " +
+                "The requests to the servers go on at their own pace.",
+            fontSize = 12.sp,
+            color = mutedColor(),
+        )
+    }
+}

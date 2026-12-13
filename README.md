@@ -4,7 +4,7 @@ See what time it is in **CET, PT, UTC** and friends at a glance, without doing m
 
 An Android app in Jetpack Compose. Mint on black by default, with Material You and custom colors.
 
-> **Status: early development.** Timezones (with a zone picker and a day/night map), Calibrate and About work. The Timemaster view is still to come.
+> **Status: early development.** Timezones (with a zone picker and a day/night map), Calibrate, an early Timemaster and About work. The Timemaster histogram is still to come.
 
 ## Features
 
@@ -26,7 +26,17 @@ An Android app in Jetpack Compose. Mint on black by default, with Material You a
 - Tap the server name to pick another one (long names scroll), **Stratum** for an explanation of what it means and details about the server, or the numbers for the four NTP timestamps, the delay and how Δt is calculated
 - A small **stopwatch** counts down to the next measurement and shows the refresh interval next to it (tap the interval to change it). Tap the stopwatch to measure now. It lights up while a measurement is only waiting for the 15 s rule
 - Measures when the app opens, unless the server was asked less than 15 s ago
+- The interval list is 30 s, 64 s, 5 min, 15 min and 1 h (a 15 s option can be switched on under Custom values). A **Paused** checkbox keeps the chosen interval but stops automatic measuring; press and hold the stopwatch to toggle it. While paused, the label can show the time since the last sync
+- Tap the small milliseconds for a full-screen **film mode**: big seconds for filming against a watch with a high-speed camera, with the error and the age of the last sync. Measuring pauses while it is open, and the back gesture closes it
 - Polite by design: never more than one request per server every 15 s, measures only while the app is open, and backs off after errors or when a server says to slow down
+
+**Timemaster** (experimental)
+- Asks many NTP servers in turn and shows the combined offset. A dot slides down the list to show which server is being asked, and the list moves on page by page
+- Tap **NTP servers** to switch servers on and off, reorder them and add your own
+- Tap the **s/request** label to choose how often each server is asked (30 s by default, never below 15 s). With N servers a request goes out every interval / N, and each server still sees the same polite rate. Only asks while this tab is open
+- **Δt<sub>i</sub>** is the newest single answer. The big offset below it is the combined result, which updates after every request, every 1, 5 or 10 s, or a custom time. The first combining formula is a draft
+- Its stopwatch shows when the displayed offset updates; press and hold it to stop asking servers
+- Has its own film mode. It does not change the time on the other screens, since Calibrate keeps its own server
 
 **About, appearance and custom values**
 - **Material You** (the default, follows your wallpaper, Android 12+), **Mint** (the fallback) or **Custom**
@@ -39,7 +49,8 @@ An Android app in Jetpack Compose. Mint on black by default, with Material You a
 - A Credits and licences page, with expandable licence texts
 
 **Later**
-- **Timemaster** view: many NTP servers at once, with graphs
+- Timemaster histogram of the answers, and background capture
+- A drift log for your watch and other devices
 
 ## Install
 
