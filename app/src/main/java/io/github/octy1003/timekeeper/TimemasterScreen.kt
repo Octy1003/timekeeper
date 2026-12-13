@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -81,9 +82,112 @@ fun TimemasterScreen(modifier: Modifier = Modifier) {
     var showDisplay by remember { mutableStateOf(false) }
     var showZones by remember { mutableStateOf(false) }
     var showFilm by rememberSaveable { mutableStateOf(false) }
+    var showScope by remember { mutableStateOf(false) }
+    var showBins by remember { mutableStateOf(false) }
+    var showStyle by remember { mutableStateOf(false) }
     // the answer shown in "How this was measured", frozen at the moment of the tap
     var details by remember { mutableStateOf<NtpSample?>(null) }
+    // which server's answers the histogram shows; null means all of them
+    var scopeHost by rememberSaveable { mutableStateOf<String?>(null) }
+    // a server that is no longer in the list can't be the scope
+    val scope = scopeHost?.takeIf { host -> Timemaster.servers.any { it.host == host } }
 
+    val shown = Timemaster.shown
+    val clockNow: () -> Long = { System.currentTimeMillis() + Timemaster.shownOffsetMs }
+
+    val main: @Composable () -> Unit = {
+        MainBlock(
+            clockNow = clockNow,
+            onEdit = { showEditor = true },
+            onRate = { showRate = true },
+            onDisplay = { showDisplay = true },
+            onZones = { showZones = true },
+            onFilm = { showFilm = true },
+            onDetails = { details = Timemaster.lastResult },
+        )
+    }
+    val chart: @Composable (Modifier) -> Unit = { m ->
+        ChartPanel(
+            scope = scope,
+            onScope = { showScope = true },
+            onBins = { showBins = true },
+            onStyle = { showStyle = true },
+            modifier = m,
+        )
+    }
+
+    if (isLandscape()) {
+        // sideways: servers and clock on the left, the histogram on the right
+        Row(modifier.fillMaxSize()) {
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = CalDims.SidePadding, vertical = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) { main() }
+            chart(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .padding(end = CalDims.SidePadding, top = 20.dp, bottom = 20.dp),
+            )
+        }
+    } else {
+        Column(
+            modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = CalDims.SidePadding, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            main()
+            Spacer(Modifier.height(40.dp))
+            chart(Modifier.fillMaxWidth().height(380.dp))
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+
+    details?.let { DetailsDialog(it, onDismiss = { details = null }) }
+    if (showEditor) ServerEditorDialog(onDismiss = { showEditor = false })
+    if (showRate) RateDialog(onDismiss = { showRate = false })
+    if (showDisplay) DisplayDialog(onDismiss = { showDisplay = false })
+    if (showZones) ClockZoneDialog(onDismiss = { showZones = false })
+    if (showScope) {
+        ScopeDialog(
+            scope = scope,
+            onPick = {
+                scopeHost = it
+                showScope = false
+            },
+            onDismiss = { showScope = false },
+        )
+    }
+    if (showBins) BinsDialog(onDismiss = { showBins = false })
+    if (showStyle) StyleDialog(onDismiss = { showStyle = false })
+    if (showFilm) {
+        FilmDialog(
+            errorNs = shown?.errorNs,
+            syncedAtElapsedMs = Timemaster.lastResult?.measuredAtElapsedMs,
+            nowMs = clockNow,
+            hold = { Timemaster.hold(it) },
+            onDismiss = { showFilm = false },
+        )
+    }
+}
+
+/** The title, the server list, the formula line and the clock: everything above the histogram. */
+@Composable
+private fun MainBlock(
+    clockNow: () -> Long,
+    onEdit: () -> Unit,
+    onRate: () -> Unit,
+    onDisplay: () -> Unit,
+    onZones: () -> Unit,
+    onFilm: () -> Unit,
+    onDetails: () -> Unit,
+) {
     val density = LocalDensity.current
     val rowHeight = with(density) { (CalDims.Second * 1.3f).toDp() }
     // The clock's width, measured up front (with the theme's letter spacing) so the first frame is already right.
@@ -96,31 +200,24 @@ fun TimemasterScreen(modifier: Modifier = Modifier) {
     }
     val shown = Timemaster.shown
     val offsetNow = ClockZone.zone().rules.getOffset(TimeSource.now())
-    val clockNow: () -> Long = { System.currentTimeMillis() + Timemaster.shownOffsetMs }
 
-    Column(
-        modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = CalDims.SidePadding, vertical = 20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         Text("Timemaster", fontSize = 36.sp, fontFamily = CalMono, fontWeight = FontWeight.Bold, maxLines = 1)
         Spacer(Modifier.height(18.dp))
-        ServerSection(onEdit = { showEditor = true }, onRate = { showRate = true })
+        ServerSection(onEdit = onEdit, onRate = onRate)
         // the formula line sits in the middle of the empty space between the server block and the clock
         Spacer(Modifier.height(59.dp))
-        FormulaLine(onClick = { details = Timemaster.lastResult })
+        FormulaLine(onClick = onDetails)
         Spacer(Modifier.height(11.dp))
 
         Column(Modifier.width(clockWidth)) {
-            BigClock(onMillisClick = { showFilm = true }, nowMs = clockNow)
+            BigClock(onMillisClick = onFilm, nowMs = clockNow)
             Spacer(Modifier.height(6.dp))
             Box(Modifier.fillMaxWidth().height(rowHeight * 2)) {
                 Column(Modifier.align(Alignment.CenterStart)) {
                     val zoneText = formatOffset(offsetNow)
-                    SecondText(zoneText, mutedColor(), rowHeight, Alignment.CenterStart, shrink = zoneText.length > 7) { showZones = true }
-                    SecondText(displayLabel(Timemaster.displayIntervalMs), mutedColor(), rowHeight, Alignment.CenterStart) { showDisplay = true }
+                    SecondText(zoneText, mutedColor(), rowHeight, Alignment.CenterStart, shrink = zoneText.length > 7, onClick = onZones)
+                    SecondText(displayLabel(Timemaster.displayIntervalMs), mutedColor(), rowHeight, Alignment.CenterStart, onClick = onDisplay)
                 }
                 TimemasterStopwatch(Modifier.align(Alignment.Center))
                 Column(Modifier.align(Alignment.CenterEnd), horizontalAlignment = Alignment.End) {
@@ -131,22 +228,6 @@ fun TimemasterScreen(modifier: Modifier = Modifier) {
                 }
             }
         }
-        Spacer(Modifier.height(24.dp))
-    }
-
-    details?.let { DetailsDialog(it, onDismiss = { details = null }) }
-    if (showEditor) ServerEditorDialog(onDismiss = { showEditor = false })
-    if (showRate) RateDialog(onDismiss = { showRate = false })
-    if (showDisplay) DisplayDialog(onDismiss = { showDisplay = false })
-    if (showZones) ClockZoneDialog(onDismiss = { showZones = false })
-    if (showFilm) {
-        FilmDialog(
-            errorNs = shown?.errorNs,
-            syncedAtElapsedMs = Timemaster.lastResult?.measuredAtElapsedMs,
-            nowMs = clockNow,
-            hold = { Timemaster.hold(it) },
-            onDismiss = { showFilm = false },
-        )
     }
 }
 

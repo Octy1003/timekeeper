@@ -1,0 +1,366 @@
+package io.github.octy1003.timekeeper
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.exp
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+// ---- the maths ---------------------------------------------------------------------------------------
+
+/** Everything the chart needs to draw: columns, a smooth curve, and the axis ranges. Built by [HistMath.build]. */
+class HistModel(
+    val lo: Double,
+    val hi: Double,
+    /** width of one column, in seconds */
+    val binWidth: Double,
+    val counts: IntArray,
+    /** the same data as a smooth curve, in "answers per column", sampled evenly from lo to hi */
+    val curve: DoubleArray,
+    val yTop: Double,
+    val yStep: Double,
+    val xStep: Double,
+    val n: Int,
+)
+
+object HistMath {
+    private val NiceSeconds = doubleArrayOf(0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0)
+    private val NiceCounts = doubleArrayOf(1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0)
+    private const val CurvePoints = 160
+
+    /**
+     * [values] are Δt in seconds. [requestedBin] is the chosen column width in seconds, or 0 to let it
+     * fit the data. A width that would need more than 80 columns is replaced by one that fits.
+     */
+    fun build(values: DoubleArray, requestedBin: Double): HistModel {
+        if (values.isEmpty()) {
+            return HistModel(-0.05, 0.05, 0.01, IntArray(10), DoubleArray(0), 5.0, 1.0, 0.05, 0)
+        }
+        val minV = values.min()
+        val maxV = values.max()
+        val range = max(maxV - minV, 0.001)
+        var bw = requestedBin
+        if (bw <= 0.0 || range / bw > 80) {
+            bw = NiceSeconds.firstOrNull { it >= range / 20 } ?: NiceSeconds.last()
+        }
+        var lo = floor(minV / bw) * bw - bw
+        var hi = ceil(maxV / bw) * bw + bw
+        var bins = ((hi - lo) / bw).roundToInt()
+        while (bins < 6) {
+            lo -= bw
+            hi += bw
+            bins += 2
+        }
+        val counts = IntArray(bins)
+        for (v in values) {
+            counts[((v - lo) / bw).toInt().coerceIn(0, bins - 1)]++
+        }
+        // Each answer becomes a small bell (as wide as a column); their sum is the smooth curve.
+        val curve = DoubleArray(CurvePoints)
+        val norm = 1.0 / sqrt(2.0 * Math.PI)
+        for (j in 0 until CurvePoints) {
+            val x = lo + (hi - lo) * j / (CurvePoints - 1)
+            var sum = 0.0
+            for (v in values) {
+                val z = (x - v) / bw
+                if (abs(z) < 4.0) sum += exp(-0.5 * z * z)
+            }
+            curve[j] = sum * norm
+        }
+        val yMax = max(counts.max().toDouble(), curve.max()) * 1.15
+        val yStep = NiceCounts.firstOrNull { yMax / it <= 5 } ?: NiceCounts.last()
+        val yTop = max(ceil(yMax / yStep) * yStep, yStep)
+        val xStep = NiceSeconds.firstOrNull { (hi - lo) / it <= 6 } ?: NiceSeconds.last()
+        return HistModel(lo, hi, bw, counts, curve, yTop, yStep, xStep, values.size)
+    }
+}
+
+private fun tickLabel(v: Double, step: Double): String {
+    if (abs(v) < step / 1000) return "0"
+    val decimals = when {
+        step >= 1 -> 0
+        step >= 0.1 -> 1
+        step >= 0.01 -> 2
+        else -> 3
+    }
+    return String.format(Locale.ROOT, "%+." + decimals + "f", v)
+}
+
+// ---- the chart ---------------------------------------------------------------------------------------
+
+/**
+ * A histogram of Δt with axes. Tap the bottom strip (the x axis) to choose the column width,
+ * tap the plot to choose between a line and dots.
+ */
+@Composable
+internal fun HistogramChart(model: HistModel, line: Boolean, onBins: () -> Unit, onStyle: () -> Unit, modifier: Modifier) {
+    val measurer = rememberTextMeasurer()
+    val axis = mutedColor()
+    val ink = MaterialTheme.colorScheme.primary
+    val tickStyle = TextStyle(fontSize = 11.sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = axis)
+    val titleStyle = TextStyle(fontSize = 15.sp, fontFamily = CalMono, fontWeight = FontWeight.Bold, color = axis)
+    val xStrip = 52.dp
+    val noRipple = remember { MutableInteractionSource() }
+    val noRipple2 = remember { MutableInteractionSource() }
+
+    Box(modifier) {
+        Canvas(Modifier.fillMaxSize()) {
+            val left = 60.dp.toPx()
+            val right = size.width - 22.dp.toPx()
+            val top = 16.dp.toPx()
+            val bottom = size.height - xStrip.toPx()
+            val plotW = right - left
+            val plotH = bottom - top
+            val stroke = 2.dp.toPx()
+            fun xOf(v: Double) = left + ((v - model.lo) / (model.hi - model.lo)).toFloat() * plotW
+            fun yOf(c: Double) = bottom - (c / model.yTop).toFloat() * plotH
+
+            // the two axes, with arrow heads
+            val arrow = 8.dp.toPx()
+            val xEnd = right + 12.dp.toPx()
+            val yEnd = top - 6.dp.toPx()
+            drawLine(axis, Offset(left, bottom), Offset(xEnd, bottom), stroke, StrokeCap.Round)
+            drawLine(axis, Offset(xEnd, bottom), Offset(xEnd - arrow, bottom - arrow * 0.7f), stroke, StrokeCap.Round)
+            drawLine(axis, Offset(xEnd, bottom), Offset(xEnd - arrow, bottom + arrow * 0.7f), stroke, StrokeCap.Round)
+            drawLine(axis, Offset(left, bottom), Offset(left, yEnd), stroke, StrokeCap.Round)
+            drawLine(axis, Offset(left, yEnd), Offset(left - arrow * 0.7f, yEnd + arrow), stroke, StrokeCap.Round)
+            drawLine(axis, Offset(left, yEnd), Offset(left + arrow * 0.7f, yEnd + arrow), stroke, StrokeCap.Round)
+
+            // ticks on y
+            var v = model.yStep
+            while (v <= model.yTop + model.yStep * 0.001) {
+                val y = yOf(v)
+                drawLine(axis, Offset(left - 6.dp.toPx(), y), Offset(left, y), stroke)
+                val label = measurer.measure(String.format(Locale.ROOT, "%.0f", v), tickStyle)
+                drawText(label, topLeft = Offset(left - 10.dp.toPx() - label.size.width, y - label.size.height / 2f))
+                v += model.yStep
+            }
+            // ticks on x
+            var k = ceil(model.lo / model.xStep).toLong()
+            var labelBottom = bottom
+            while (k * model.xStep <= model.hi + model.xStep * 0.001) {
+                val value = k * model.xStep
+                val x = xOf(value)
+                drawLine(axis, Offset(x, bottom), Offset(x, bottom + 6.dp.toPx()), stroke)
+                val label = measurer.measure(tickLabel(value, model.xStep), tickStyle)
+                drawText(label, topLeft = Offset(x - label.size.width / 2f, bottom + 9.dp.toPx()))
+                labelBottom = bottom + 9.dp.toPx() + label.size.height
+                k++
+            }
+            // axis titles
+            val xTitle = measurer.measure("Δt [s]", titleStyle)
+            drawText(xTitle, topLeft = Offset(xEnd - xTitle.size.width, labelBottom + 4.dp.toPx()))
+            val yTitle = measurer.measure("N [1]", titleStyle)
+            val cx = 12.dp.toPx()
+            val cy = top + yTitle.size.width / 2f
+            rotate(-90f, pivot = Offset(cx, cy)) {
+                drawText(yTitle, topLeft = Offset(cx - yTitle.size.width / 2f, cy - yTitle.size.height / 2f))
+            }
+
+            // the data
+            if (model.n == 0) {
+                val note = measurer.measure("waiting for answers…", tickStyle)
+                drawText(note, topLeft = Offset(left + (plotW - note.size.width) / 2f, top + (plotH - note.size.height) / 2f))
+            } else if (line) {
+                val path = Path()
+                for (j in model.curve.indices) {
+                    val x = left + plotW * j / (model.curve.size - 1)
+                    val y = yOf(model.curve[j])
+                    if (j == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                drawPath(path, ink, style = Stroke(3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            } else {
+                for (i in model.counts.indices) {
+                    if (model.counts[i] == 0) continue
+                    val center = model.lo + (i + 0.5) * model.binWidth
+                    drawCircle(ink, radius = 4.5.dp.toPx(), center = Offset(xOf(center), yOf(model.counts[i].toDouble())))
+                }
+            }
+        }
+        Column(Modifier.matchParentSize()) {
+            Box(Modifier.weight(1f).fillMaxWidth().clickable(interactionSource = noRipple, indication = null, onClick = onStyle))
+            Box(Modifier.height(xStrip).fillMaxWidth().clickable(interactionSource = noRipple2, indication = null, onClick = onBins))
+        }
+    }
+}
+
+// ---- the panel: scope pill, scrolling names and the chart --------------------------------------------
+
+@Composable
+internal fun ChartPanel(
+    scope: String?,
+    onScope: () -> Unit,
+    onBins: () -> Unit,
+    onStyle: () -> Unit,
+    modifier: Modifier,
+) {
+    val version = Timemaster.historyVersion
+    val values = remember(version, scope) { Timemaster.deltas(scope) }
+    val binMs = Timemaster.histBinMs
+    val model = remember(values, binMs) { HistMath.build(values, binMs / 1000.0) }
+    val names = if (scope == null) {
+        Timemaster.enabledServers.joinToString("   •   ") { it.host } + "   •"
+    } else {
+        scope
+    }
+    Column(modifier) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(MaterialTheme.colorScheme.primary)
+                    .clickable(onClick = onScope)
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    if (scope == null) "All Servers" else providerOf(scope) ?: scope,
+                    fontSize = 15.sp, fontFamily = CalMono, fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimary, maxLines = 1, softWrap = false,
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            ScrollingLabel(names, Modifier.weight(1f))
+        }
+        Spacer(Modifier.height(12.dp))
+        HistogramChart(model, Timemaster.histLine, onBins, onStyle, Modifier.fillMaxWidth().weight(1f))
+    }
+}
+
+/** Text that scrolls past with faded ends when it is too long, and stays still (no fade) when it fits. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ScrollingLabel(text: String, modifier: Modifier) {
+    val style = TextStyle(fontSize = 13.sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor())
+    val measurer = rememberTextMeasurer()
+    val width = remember(text) { measurer.measure(text, style, maxLines = 1, softWrap = false).size.width }
+    val fade = 14.dp
+    BoxWithConstraints(modifier, contentAlignment = Alignment.CenterStart) {
+        if (width <= constraints.maxWidth) {
+            Text(text, style = style, maxLines = 1, softWrap = false)
+        } else {
+            Text(
+                text,
+                style = style,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fadeEdges(fade)
+                    .basicMarquee(iterations = Int.MAX_VALUE, repeatDelayMillis = 0, initialDelayMillis = 0)
+                    .padding(start = fade),
+            )
+        }
+    }
+}
+
+// ---- dialogs -----------------------------------------------------------------------------------------
+
+@Composable
+internal fun ScopeDialog(scope: String?, onPick: (String?) -> Unit, onDismiss: () -> Unit) {
+    InfoDialog("Show the answers of…", onDismiss) {
+        ScopeRow("All servers", null, scope == null) { onPick(null) }
+        Timemaster.enabledServers.forEach { server ->
+            ScopeRow(server.host, providerOf(server.host), scope == server.host) { onPick(server.host) }
+        }
+        Text(
+            "${Timemaster.historyCount} answers kept (the newest ${Timemaster.HISTORY_MAX}). They are lost when the app closes.",
+            fontSize = 12.sp,
+            color = mutedColor(),
+        )
+        TextButton(onClick = { Timemaster.clearHistory() }) { Text("Clear the collected answers") }
+    }
+}
+
+@Composable
+private fun ScopeRow(title: String, note: String?, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = null, colors = RadioButtonDefaults.colors(unselectedColor = mutedColor()))
+        Spacer(Modifier.width(12.dp))
+        Column {
+            Text(title, fontFamily = CalMono, fontSize = 14.sp)
+            if (note != null) Text(note, fontSize = 12.sp, color = mutedColor())
+        }
+    }
+}
+
+@Composable
+internal fun BinsDialog(onDismiss: () -> Unit) {
+    val choices = listOf(0 to "Auto", 1 to "1 ms", 5 to "5 ms", 10 to "10 ms", 50 to "50 ms", 100 to "100 ms", 500 to "500 ms", 1000 to "1 s")
+    InfoDialog("Width of a column", onDismiss) {
+        choices.forEach { (ms, label) ->
+            ScopeRow(label, null, Timemaster.histBinMs == ms) {
+                Timemaster.selectHistBinMs(ms)
+                onDismiss()
+            }
+        }
+        Text(
+            "How much Δt one column of the histogram covers. Auto picks a width that fits the data, and so does any " +
+                "choice that would need more than 80 columns.",
+            fontSize = 12.sp,
+            color = mutedColor(),
+        )
+    }
+}
+
+@Composable
+internal fun StyleDialog(onDismiss: () -> Unit) {
+    InfoDialog("Draw the answers as…", onDismiss) {
+        ScopeRow("A continuous line", "Every answer is a small bell, and the curve is their sum.", Timemaster.histLine) {
+            Timemaster.selectHistLine(true)
+            onDismiss()
+        }
+        ScopeRow("Dots", "One dot per column, as high as the number of answers in it.", !Timemaster.histLine) {
+            Timemaster.selectHistLine(false)
+            onDismiss()
+        }
+    }
+}

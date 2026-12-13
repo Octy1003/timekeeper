@@ -38,6 +38,23 @@ class TmServer(val host: String, enabled: Boolean) {
     var lastRequestAt = 0L
 }
 
+/** One answer for the histogram: which server, and Δt = phone − server in seconds. */
+class TmPoint(val host: String, val deltaSec: Double)
+
+/** A short name for well-known servers, null for the rest. */
+fun providerOf(host: String): String? = when {
+    host.endsWith(".ptb.de") -> "PTB"
+    host.endsWith("cloudflare.com") -> "Cloudflare"
+    host.endsWith("nist.gov") -> "NIST"
+    host.endsWith("google.com") -> "Google"
+    host.endsWith("windows.com") -> "Microsoft"
+    host.endsWith("apple.com") -> "Apple"
+    host.endsWith("facebook.com") -> "Meta"
+    host.endsWith("aws.com") -> "Amazon"
+    host == "ntp.se" || host.endsWith(".ntp.se") -> "Netnod"
+    else -> null
+}
+
 /** The combined answer of all servers. Offset is server minus phone, like [NtpSample.offsetNs]. */
 data class Combined(val offsetNs: Long, val errorNs: Long, val used: Int, val total: Int)
 
@@ -51,6 +68,8 @@ data class Combined(val offsetNs: Long, val errorNs: Long, val used: Int, val to
  */
 object Timemaster {
     const val MIN_GAP_MS = 15_000L
+    /** how many answers the histogram keeps (the newest ones) */
+    const val HISTORY_MAX = 1000
     private const val MAX_BACKOFF_MS = 15 * 60_000L
     private val HostPattern = Regex("^[a-z0-9][a-z0-9.:-]{0,252}$")
 
@@ -85,6 +104,17 @@ object Timemaster {
     var shownAt by mutableLongStateOf(0L)
         private set
 
+    /** How wide one column of the histogram is, in ms. 0 picks a width that fits the data. */
+    var histBinMs by mutableIntStateOf(0)
+        private set
+    /** true: a continuous line, false: dots */
+    var histLine by mutableStateOf(true)
+        private set
+    /** Counts up whenever an answer is added or the data is cleared, so screens know to redraw. */
+    var historyVersion by mutableIntStateOf(0)
+        private set
+    private val points = ArrayDeque<TmPoint>()
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val displayWake = Channel<Unit>(Channel.CONFLATED)
@@ -111,6 +141,8 @@ object Timemaster {
         perServerSec = p.getInt("tmPerServerSec", 30).coerceAtLeast(15)
         requestsPaused = p.getBoolean("tmPaused", false)
         displayIntervalMs = p.getInt("tmDisplayMs", 5000).coerceAtLeast(0)
+        histBinMs = p.getInt("tmBinMs", 0).coerceAtLeast(0)
+        histLine = p.getBoolean("tmHistLine", true)
         val saved = p.getString("tmServers", null)
         servers.clear()
         if (saved == null) {
@@ -188,6 +220,33 @@ object Timemaster {
         prefs?.edit()?.putInt("tmDisplayMs", displayIntervalMs)?.apply()
         displayWake.trySend(Unit)
         if (displayIntervalMs == 0) publish()
+    }
+
+    fun selectHistBinMs(ms: Int) {
+        histBinMs = ms.coerceAtLeast(0)
+        prefs?.edit()?.putInt("tmBinMs", histBinMs)?.apply()
+    }
+
+    fun selectHistLine(value: Boolean) {
+        histLine = value
+        prefs?.edit()?.putBoolean("tmHistLine", value)?.apply()
+    }
+
+    /** Δt of the kept answers in seconds, from one server or (null) from all of them. */
+    fun deltas(host: String?): DoubleArray =
+        points.filter { host == null || it.host == host }.map { it.deltaSec }.toDoubleArray()
+
+    val historyCount: Int get() = if (historyVersion >= 0) points.size else 0
+
+    fun clearHistory() {
+        points.clear()
+        historyVersion++
+    }
+
+    private fun record(host: String, sample: NtpSample) {
+        points.addLast(TmPoint(host, -sample.offsetNs / 1e9))
+        while (points.size > HISTORY_MAX) points.removeFirst()
+        historyVersion++
     }
 
     /** Shows the newest combined estimate right now. */
@@ -297,6 +356,7 @@ object Timemaster {
                 server.sample = result
                 server.problem = null
                 lastResult = result
+                record(server.host, result)
                 recompute()
             } catch (e: CancellationException) {
                 throw e
