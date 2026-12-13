@@ -238,15 +238,17 @@ object Timemaster {
 
     // ---- the loops --------------------------------------------------------------------------------
 
+    /** Earliest time we may ask this server again: the 15 s rule, and a back-off after failures. */
     private fun nextAllowed(s: TmServer): Long {
         if (s.lastRequestAt == 0L) return 0L
         val base = perServerSec * 1000L
-        val backoff = (base shl s.failures.coerceAtMost(4)).coerceAtMost(max(base, MAX_BACKOFF_MS))
+        val backoff = if (s.failures > 0) (base shl s.failures.coerceAtMost(4)).coerceAtMost(max(base, MAX_BACKOFF_MS)) else 0L
         return s.lastRequestAt + max(MIN_GAP_MS, backoff)
     }
 
     private suspend fun requestLoop() {
         var lastHost: String? = null
+        var lastTickAt = 0L
         while (true) {
             val list = askable
             if (held || requestsPaused || list.isEmpty()) {
@@ -255,18 +257,32 @@ object Timemaster {
                 continue
             }
             val now = SystemClock.elapsedRealtime()
-            val start = (list.indexOfFirst { it.host == lastHost } + 1) % list.size
-            val ordered = list.drop(start) + list.take(start)
-            val pick = ordered.firstOrNull { now >= nextAllowed(it) }
+            // keep the rhythm of one request every stepMs, whatever changed in the settings meanwhile
+            val dueAt = if (lastTickAt == 0L) now else lastTickAt + stepMs
+            if (now < dueAt) {
+                withTimeoutOrNull(dueAt - now) { wake.receive() }
+                continue
+            }
+            // strictly the next server in the list; one that still has to rest (15 s rule, back-off) is skipped
+            val all = servers.toList()
+            val from = all.indexOfFirst { it.host == lastHost }
+            var pick: TmServer? = null
+            for (k in 1..all.size) {
+                val candidate = all[(from + k).mod(all.size)]
+                if (candidate.enabled && !candidate.blocked && now >= nextAllowed(candidate)) {
+                    pick = candidate
+                    break
+                }
+            }
             if (pick == null) {
-                val soonest = ordered.minOf { nextAllowed(it) }
+                val soonest = list.minOf { nextAllowed(it) }
                 withTimeoutOrNull((soonest - now).coerceAtLeast(50L)) { wake.receive() }
                 continue
             }
             lastHost = pick.host
+            lastTickAt = now
             activeHost = pick.host
             query(pick)
-            delay(stepMs)
         }
     }
 

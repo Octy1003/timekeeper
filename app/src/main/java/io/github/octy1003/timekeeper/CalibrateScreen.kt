@@ -537,13 +537,14 @@ private fun signedMs(ns: Long): String {
 private fun ms3(ns: Long): String = String.format(Locale.ROOT, "%.3f ms", ns / 1_000_000.0)
 
 @Composable
-private fun DetailsDialog(sample: NtpSample?, onDismiss: () -> Unit) {
+internal fun DetailsDialog(sample: NtpSample?, onDismiss: () -> Unit) {
     InfoDialog("How this was measured", onDismiss) {
         if (sample == null) {
             Body("No measurement yet. Δt appears after the first answer from the server.")
             return@InfoDialog
         }
         val deltaMs = Math.floorDiv(-sample.offsetNs + 500_000L, 1_000_000L)
+        Text(sample.host, fontFamily = CalMono, fontWeight = FontWeight.Bold, fontSize = 14.sp)
         Body("Δt = t_phone − t_NTP. Plus means your phone is ahead of the server. Your phone shows t_NTP + Δt.")
         Fact("Δt", String.format(Locale.ROOT, "%+d ms", deltaMs))
         Fact("Error", "± ${ms3(sample.errorNs)}", "Half the round trip, plus half the server's root delay and its root dispersion.")

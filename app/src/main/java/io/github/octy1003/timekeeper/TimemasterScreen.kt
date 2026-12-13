@@ -85,6 +85,8 @@ fun TimemasterScreen(modifier: Modifier = Modifier) {
     var showDisplay by remember { mutableStateOf(false) }
     var showZones by remember { mutableStateOf(false) }
     var showFilm by rememberSaveable { mutableStateOf(false) }
+    // the answer shown in "How this was measured", frozen at the moment of the tap
+    var details by remember { mutableStateOf<NtpSample?>(null) }
 
     val density = LocalDensity.current
     val rowHeight = with(density) { (CalDims.Second * 1.3f).toDp() }
@@ -110,9 +112,9 @@ fun TimemasterScreen(modifier: Modifier = Modifier) {
         Text("Timemaster", fontSize = 36.sp, fontFamily = CalMono, fontWeight = FontWeight.Bold, maxLines = 1)
         Spacer(Modifier.height(18.dp))
         ServerSection(onEdit = { showEditor = true }, onRate = { showRate = true })
-        Spacer(Modifier.height(26.dp))
-        FormulaLine()
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(48.dp))
+        FormulaLine(onClick = { details = Timemaster.lastResult })
+        Spacer(Modifier.height(22.dp))
 
         Column(Modifier.width(clockWidth)) {
             BigClock(onMillisClick = { showFilm = true }, nowMs = clockNow)
@@ -135,6 +137,7 @@ fun TimemasterScreen(modifier: Modifier = Modifier) {
         Spacer(Modifier.height(24.dp))
     }
 
+    details?.let { DetailsDialog(it, onDismiss = { details = null }) }
     if (showEditor) ServerEditorDialog(onDismiss = { showEditor = false })
     if (showRate) RateDialog(onDismiss = { showRate = false })
     if (showDisplay) DisplayDialog(onDismiss = { showDisplay = false })
@@ -284,7 +287,7 @@ private fun rateLabel(): String {
 
 /** Δt_i = ( −0.339 ± 0.339 ) s: the newest single answer, from whichever server was asked last. */
 @Composable
-private fun FormulaLine() {
+private fun FormulaLine(onClick: () -> Unit) {
     val s = Timemaster.lastResult
     val outer = 18.sp
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -301,6 +304,7 @@ private fun FormulaLine() {
             Modifier
                 .clip(RoundedCornerShape(50))
                 .background(MaterialTheme.colorScheme.primary)
+                .clickable(enabled = s != null, onClick = onClick)
                 .padding(horizontal = 10.dp, vertical = 3.dp),
         ) {
             Text(
