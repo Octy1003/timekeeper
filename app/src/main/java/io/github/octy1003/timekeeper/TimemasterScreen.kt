@@ -52,15 +52,11 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -112,9 +108,10 @@ fun TimemasterScreen(modifier: Modifier = Modifier) {
         Text("Timemaster", fontSize = 36.sp, fontFamily = CalMono, fontWeight = FontWeight.Bold, maxLines = 1)
         Spacer(Modifier.height(18.dp))
         ServerSection(onEdit = { showEditor = true }, onRate = { showRate = true })
-        Spacer(Modifier.height(48.dp))
+        // the formula line sits in the middle of the empty space between the server block and the clock
+        Spacer(Modifier.height(59.dp))
         FormulaLine(onClick = { details = Timemaster.lastResult })
-        Spacer(Modifier.height(22.dp))
+        Spacer(Modifier.height(11.dp))
 
         Column(Modifier.width(clockWidth)) {
             BigClock(onMillisClick = { showFilm = true }, nowMs = clockNow)
@@ -291,14 +288,15 @@ private fun FormulaLine(onClick: () -> Unit) {
     val s = Timemaster.lastResult
     val outer = 18.sp
     Row(verticalAlignment = Alignment.CenterVertically) {
+        // The little i is its own text, pushed down without changing the line's height,
+        // so "Δt_i =(" stays vertically centered on the pill like ") s".
+        Text("Δt", fontSize = outer, fontFamily = CalMono, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
         Text(
-            buildAnnotatedString {
-                append("Δt")
-                withStyle(SpanStyle(baselineShift = BaselineShift.Subscript, fontSize = outer * 0.618f)) { append("i") }
-                append(" =(")
-            },
-            fontSize = outer, fontFamily = CalMono, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
+            "i",
+            fontSize = outer * 0.618f, fontFamily = CalMono, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false,
+            modifier = Modifier.offset(y = 5.dp),
         )
+        Text(" =(", fontSize = outer, fontFamily = CalMono, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
         Spacer(Modifier.width(4.dp))
         Box(
             Modifier
