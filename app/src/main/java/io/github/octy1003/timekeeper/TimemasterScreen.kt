@@ -463,6 +463,7 @@ private fun TimemasterStopwatch(modifier: Modifier) {
     StopwatchDial(
         modifier = modifier,
         fraction = fraction,
+        solid = periodMs < 1000L,
         lit = true,
         description = description,
         onClick = { Timemaster.publishNow() },

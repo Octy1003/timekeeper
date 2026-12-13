@@ -145,6 +145,9 @@ internal class SmoothHand {
             // the nearest whole-turn shift that keeps the hand where it is
             val x = last - fresh
             offset = x - Math.round(x)
+            // only a small difference is smoothed away (an event a little early or late). A big one, like a
+            // measurement started half-way round, simply sends the hand back to the start.
+            if (abs(offset) > 0.2f) offset = 0f
             last = fresh + offset
             eventAt = now
         }
@@ -164,6 +167,8 @@ internal fun StopwatchDial(
     description: String,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    /** a filled disc instead of the hand, for laps too fast for a hand to be read */
+    solid: Boolean = false,
 ) {
     // lights up at once, and fades back slowly once the hand is home at 12 o'clock
     val color by animateColorAsState(
@@ -184,10 +189,14 @@ internal fun StopwatchDial(
             val r = size.minDimension / 2f - w / 2f
             val c = center
             drawCircle(color, radius = r, center = c, style = Stroke(w))
-            val angle = Math.toRadians((fraction * 360f - 90f).toDouble())
-            // short enough that the hand never touches the ring
-            val tip = Offset(c.x + (r * 0.58f * cos(angle)).toFloat(), c.y + (r * 0.58f * sin(angle)).toFloat())
-            drawLine(color, c, tip, strokeWidth = w, cap = StrokeCap.Round)
+            if (solid) {
+                drawCircle(color, radius = r * 0.5f, center = c)
+            } else {
+                val angle = Math.toRadians((fraction * 360f - 90f).toDouble())
+                // short enough that the hand never touches the ring
+                val tip = Offset(c.x + (r * 0.58f * cos(angle)).toFloat(), c.y + (r * 0.58f * sin(angle)).toFloat())
+                drawLine(color, c, tip, strokeWidth = w, cap = StrokeCap.Round)
+            }
         }
     }
 }
