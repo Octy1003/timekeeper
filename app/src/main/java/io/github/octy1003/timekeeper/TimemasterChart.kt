@@ -27,11 +27,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -57,6 +60,8 @@ class HistModel(
     /** width of one column, in seconds */
     val binWidth: Double,
     val counts: IntArray,
+    /** the average error of the answers in each column, in seconds */
+    val meanErr: DoubleArray,
     /** the same data as a smooth curve, in "answers per column", sampled evenly from lo to hi */
     val curve: DoubleArray,
     val yTop: Double,
@@ -74,9 +79,9 @@ object HistMath {
      * [values] are Δt in seconds. [requestedBin] is the chosen column width in seconds, or 0 to let it
      * fit the data. A width that would need more than 80 columns is replaced by one that fits.
      */
-    fun build(values: DoubleArray, requestedBin: Double): HistModel {
+    fun build(values: DoubleArray, errors: DoubleArray, requestedBin: Double): HistModel {
         if (values.isEmpty()) {
-            return HistModel(-0.05, 0.05, 0.01, IntArray(10), DoubleArray(0), 5.0, 1.0, 0.05, 0)
+            return HistModel(-0.05, 0.05, 0.01, IntArray(10), DoubleArray(10), DoubleArray(0), 5.0, 1.0, 0.05, 0)
         }
         val minV = values.min()
         val maxV = values.max()
@@ -94,9 +99,13 @@ object HistMath {
             bins += 2
         }
         val counts = IntArray(bins)
-        for (v in values) {
-            counts[((v - lo) / bw).toInt().coerceIn(0, bins - 1)]++
+        val errorSum = DoubleArray(bins)
+        for (i in values.indices) {
+            val bin = ((values[i] - lo) / bw).toInt().coerceIn(0, bins - 1)
+            counts[bin]++
+            errorSum[bin] += errors[i]
         }
+        val meanErr = DoubleArray(bins) { if (counts[it] > 0) errorSum[it] / counts[it] else 0.0 }
         // Each answer becomes a small bell (as wide as a column); their sum is the smooth curve.
         val curve = DoubleArray(CurvePoints)
         val norm = 1.0 / sqrt(2.0 * Math.PI)
@@ -113,7 +122,7 @@ object HistMath {
         val yStep = NiceCounts.firstOrNull { yMax / it <= 5 } ?: NiceCounts.last()
         val yTop = max(ceil(yMax / yStep) * yStep, yStep)
         val xStep = NiceSeconds.firstOrNull { (hi - lo) / it <= 6 } ?: NiceSeconds.last()
-        return HistModel(lo, hi, bw, counts, curve, yTop, yStep, xStep, values.size)
+        return HistModel(lo, hi, bw, counts, meanErr, curve, yTop, yStep, xStep, values.size)
     }
 }
 
@@ -148,8 +157,9 @@ internal fun HistogramChart(model: HistModel, line: Boolean, onBins: () -> Unit,
     Box(modifier) {
         Canvas(Modifier.fillMaxSize()) {
             val left = 60.dp.toPx()
-            val right = size.width - 22.dp.toPx()
-            val top = 16.dp.toPx()
+            val right = size.width - 30.dp.toPx()
+            // room above the highest tick, so the arrow head stays clear of its label
+            val top = 38.dp.toPx()
             val bottom = size.height - xStrip.toPx()
             val plotW = right - left
             val plotH = bottom - top
@@ -159,8 +169,8 @@ internal fun HistogramChart(model: HistModel, line: Boolean, onBins: () -> Unit,
 
             // the two axes, with arrow heads
             val arrow = 8.dp.toPx()
-            val xEnd = right + 12.dp.toPx()
-            val yEnd = top - 6.dp.toPx()
+            val xEnd = right + 18.dp.toPx()
+            val yEnd = top - 28.dp.toPx()
             drawLine(axis, Offset(left, bottom), Offset(xEnd, bottom), stroke, StrokeCap.Round)
             drawLine(axis, Offset(xEnd, bottom), Offset(xEnd - arrow, bottom - arrow * 0.7f), stroke, StrokeCap.Round)
             drawLine(axis, Offset(xEnd, bottom), Offset(xEnd - arrow, bottom + arrow * 0.7f), stroke, StrokeCap.Round)
@@ -212,10 +222,27 @@ internal fun HistogramChart(model: HistModel, line: Boolean, onBins: () -> Unit,
                 }
                 drawPath(path, ink, style = Stroke(3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
             } else {
+                val dotRadius = 4.5.dp.toPx()
+                // each dot has a pill behind it, as long as the average error of the answers in its column (± both ways)
+                clipRect(left = left, top = 0f, right = right + 12.dp.toPx(), bottom = size.height) {
+                    for (i in model.counts.indices) {
+                        if (model.counts[i] == 0) continue
+                        val center = model.lo + (i + 0.5) * model.binWidth
+                        val cx = xOf(center)
+                        val half = max(xOf(center + model.meanErr[i]) - cx, dotRadius)
+                        val y = yOf(model.counts[i].toDouble())
+                        drawRoundRect(
+                            ink.copy(alpha = 0.1f),
+                            topLeft = Offset(cx - half, y - dotRadius),
+                            size = Size(half * 2, dotRadius * 2),
+                            cornerRadius = CornerRadius(dotRadius, dotRadius),
+                        )
+                    }
+                }
                 for (i in model.counts.indices) {
                     if (model.counts[i] == 0) continue
                     val center = model.lo + (i + 0.5) * model.binWidth
-                    drawCircle(ink, radius = 4.5.dp.toPx(), center = Offset(xOf(center), yOf(model.counts[i].toDouble())))
+                    drawCircle(ink, radius = dotRadius, center = Offset(xOf(center), yOf(model.counts[i].toDouble())))
                 }
             }
         }
@@ -237,9 +264,9 @@ internal fun ChartPanel(
     modifier: Modifier,
 ) {
     val version = Timemaster.historyVersion
-    val values = remember(version, scope) { Timemaster.deltas(scope) }
+    val data = remember(version, scope) { Timemaster.snapshot(scope) }
     val binMs = Timemaster.histBinMs
-    val model = remember(values, binMs) { HistMath.build(values, binMs / 1000.0) }
+    val model = remember(data, binMs) { HistMath.build(data.first, data.second, binMs / 1000.0) }
     val names = if (scope == null) {
         Timemaster.enabledServers.joinToString("   •   ") { it.host } + "   •"
     } else {

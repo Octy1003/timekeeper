@@ -67,6 +67,9 @@ import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.roundToInt
 
+/** The empty space above and below the formula line (below it counted up to the clock's digits). */
+private val FormulaGap = 48.dp
+
 /** Height of one server row, in dp. The dot slides in steps of this size. */
 private const val ServerRowDp = 24
 
@@ -198,6 +201,19 @@ private fun MainBlock(
         val small = measurer.measure(".000", baseStyle.merge(TextStyle(fontSize = CalDims.Second, fontFamily = CalMono, fontWeight = FontWeight.SemiBold)), maxLines = 1, softWrap = false).size.width
         with(density) { (big + small).toDp() }
     }
+    // How far the top of the clock's digits sits below the top of its text box. The space under the formula
+    // line is made that much shorter, so the formula looks centered between the server block and the digits.
+    val digitInset = remember(density, baseStyle) {
+        val style = baseStyle.merge(TextStyle(fontSize = CalDims.Clock, fontFamily = CalMono, fontWeight = FontWeight.SemiBold))
+        val baseline = measurer.measure("0", style, maxLines = 1, softWrap = false).firstBaseline
+        val paint = android.graphics.Paint().apply {
+            typeface = android.graphics.Typeface.MONOSPACE
+            textSize = with(density) { CalDims.Clock.toPx() }
+        }
+        val bounds = android.graphics.Rect()
+        paint.getTextBounds("0", 0, 1, bounds)
+        with(density) { (baseline + bounds.top).toDp() }
+    }
     val shown = Timemaster.shown
     val offsetNow = ClockZone.zone().rules.getOffset(TimeSource.now())
 
@@ -205,10 +221,10 @@ private fun MainBlock(
         Text("Timemaster", fontSize = 36.sp, fontFamily = CalMono, fontWeight = FontWeight.Bold, maxLines = 1)
         Spacer(Modifier.height(18.dp))
         ServerSection(onEdit = onEdit, onRate = onRate)
-        // the formula line sits in the middle of the empty space between the server block and the clock
-        Spacer(Modifier.height(59.dp))
+        // the formula line sits in the middle of the space between the server block and the clock's digits
+        Spacer(Modifier.height(FormulaGap))
         FormulaLine(onClick = onDetails)
-        Spacer(Modifier.height(11.dp))
+        Spacer(Modifier.height((FormulaGap - digitInset).coerceAtLeast(0.dp)))
 
         Column(Modifier.width(clockWidth)) {
             BigClock(onMillisClick = onFilm, nowMs = clockNow)
@@ -439,6 +455,7 @@ private fun TimemasterStopwatch(modifier: Modifier) {
 @Composable
 private fun ServerEditorDialog(onDismiss: () -> Unit) {
     var input by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf<String?>(null) }
     var invalid by remember { mutableStateOf(false) }
     InfoDialog("NTP servers", onDismiss) {
         Text("Tick the servers to ask. The order is the order they are asked in.", fontSize = 12.sp, color = mutedColor())
@@ -465,17 +482,29 @@ private fun ServerEditorDialog(onDismiss: () -> Unit) {
                 onValueChange = {
                     input = it
                     invalid = false
+                    message = null
                 },
-                label = { Text("Add a server") },
-                singleLine = true,
+                label = { Text("Add servers") },
+                singleLine = false,
+                maxLines = 4,
                 isError = invalid,
-                supportingText = if (invalid) ({ Text("Not a host name, or already in the list") }) else null,
+                supportingText = {
+                    Text(
+                        message ?: if (invalid) "Nothing to add: not host names, or already in the list" else "One per line. Lines starting with # are ignored.",
+                    )
+                },
                 modifier = Modifier.weight(1f),
             )
             TextButton(
                 enabled = input.isNotBlank(),
                 onClick = {
-                    if (Timemaster.addServer(input)) input = "" else invalid = true
+                    val result = Timemaster.addServers(input)
+                    if (result.added > 0) {
+                        input = ""
+                        message = if (result.ignored == 0) "Added ${result.added}" else "Added ${result.added}, ignored ${result.ignored}"
+                    } else {
+                        invalid = true
+                    }
                 },
             ) { Text("Add") }
         }

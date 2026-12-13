@@ -38,8 +38,11 @@ class TmServer(val host: String, enabled: Boolean) {
     var lastRequestAt = 0L
 }
 
-/** One answer for the histogram: which server, and Δt = phone − server in seconds. */
-class TmPoint(val host: String, val deltaSec: Double)
+/** One answer for the histogram: which server, Δt = phone − server in seconds, and its error in seconds. */
+class TmPoint(val host: String, val deltaSec: Double, val errorSec: Double)
+
+/** What pasting a list of servers did: how many were added, and how many lines were ignored as invalid or already known. */
+class AddResult(val added: Int, val ignored: Int)
 
 /** A short name for well-known servers, null for the rest. */
 fun providerOf(host: String): String? = when {
@@ -232,9 +235,11 @@ object Timemaster {
         prefs?.edit()?.putBoolean("tmHistLine", value)?.apply()
     }
 
-    /** Δt of the kept answers in seconds, from one server or (null) from all of them. */
-    fun deltas(host: String?): DoubleArray =
-        points.filter { host == null || it.host == host }.map { it.deltaSec }.toDoubleArray()
+    /** Δt and error (both in seconds) of the kept answers, from one server or (null) from all of them. */
+    fun snapshot(host: String?): Pair<DoubleArray, DoubleArray> {
+        val chosen = points.filter { host == null || it.host == host }
+        return chosen.map { it.deltaSec }.toDoubleArray() to chosen.map { it.errorSec }.toDoubleArray()
+    }
 
     val historyCount: Int get() = if (historyVersion >= 0) points.size else 0
 
@@ -244,7 +249,7 @@ object Timemaster {
     }
 
     private fun record(host: String, sample: NtpSample) {
-        points.addLast(TmPoint(host, -sample.offsetNs / 1e9))
+        points.addLast(TmPoint(host, -sample.offsetNs / 1e9, sample.errorNs / 1e9))
         while (points.size > HISTORY_MAX) points.removeFirst()
         historyVersion++
     }
@@ -274,13 +279,25 @@ object Timemaster {
         listChanged()
     }
 
-    /** Returns false when the text isn't a host name or address, or the server is already in the list. */
-    fun addServer(input: String): Boolean {
-        val host = input.trim().lowercase(Locale.ROOT)
-        if (!HostPattern.matches(host) || servers.any { it.host == host }) return false
-        servers.add(TmServer(host, true))
-        listChanged()
-        return true
+    /**
+     * Adds servers from pasted text, one per line. Empty lines and lines starting with # are skipped,
+     * so are servers that are already in the list; text after a # on a line is a comment.
+     */
+    fun addServers(text: String): AddResult {
+        var added = 0
+        var ignored = 0
+        for (line in text.lines()) {
+            val host = line.substringBefore('#').trim().lowercase(Locale.ROOT)
+            if (host.isEmpty()) continue
+            if (!HostPattern.matches(host) || servers.any { it.host == host }) {
+                ignored++
+                continue
+            }
+            servers.add(TmServer(host, true))
+            added++
+        }
+        if (added > 0) listChanged()
+        return AddResult(added, ignored)
     }
 
     fun resetServers() {

@@ -32,11 +32,11 @@ An Android app in Jetpack Compose. Mint on black by default, with Material You a
 
 **Timemaster** (experimental)
 - Asks many NTP servers in turn and shows the combined offset. A dot slides down the list to show which server is being asked, and the list moves on page by page
-- Tap **NTP servers** to switch servers on and off, reorder them and add your own
+- Tap **NTP servers** to switch servers on and off, reorder them and add your own. You can paste a whole list, one server per line; empty lines, `#` lines and servers you already have are skipped
 - Tap the **s/request** label to choose how often each server is asked (30 s by default, never below 15 s). With N servers a request goes out every interval / N, and each server still sees the same polite rate. Only asks while this tab is open
 - **Δt<sub>i</sub>** is the newest single answer. The big offset below it is the combined result, which updates after every request, every 1, 5 or 10 s, or a custom time. The first combining formula is a draft
 - Its stopwatch shows when the displayed offset updates; press and hold it to stop asking servers
-- A **histogram** of the answers' Δt (the newest 1000, kept until the app closes). The pill above it picks the scope: all servers, with their names scrolling by, or one server (shown by its provider, with its address scrolling). Tap the x axis for the width of a column (or Auto), and tap the plot to switch between a smooth line and dots. Sideways, the histogram sits on the right
+- A **histogram** of the answers' Δt (the newest 1000, kept until the app closes). The pill above it picks the scope: all servers, with their names scrolling by, or one server (shown by its provider, with its address scrolling). Tap the x axis for the width of a column (or Auto), and tap the plot to switch between a smooth line and dots (each dot has a faint pill behind it as long as the average error of its answers). Sideways, the histogram sits on the right
 - Has its own film mode. It does not change the time on the other screens, since Calibrate keeps its own server
 
 **About, appearance and custom values**
