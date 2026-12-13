@@ -78,8 +78,9 @@ object HistMath {
     /**
      * [values] are Δt in seconds. [requestedBin] is the chosen column width in seconds, or 0 to let it
      * fit the data. A width that would need more than 80 columns is replaced by one that fits.
+     * With [fitErrors] the x axis is widened (by whole columns) until every error bar fits.
      */
-    fun build(values: DoubleArray, errors: DoubleArray, requestedBin: Double): HistModel {
+    fun build(values: DoubleArray, errors: DoubleArray, requestedBin: Double, fitErrors: Boolean): HistModel {
         if (values.isEmpty()) {
             return HistModel(-0.05, 0.05, 0.01, IntArray(10), DoubleArray(10), DoubleArray(0), 5.0, 1.0, 0.05, 0)
         }
@@ -98,14 +99,40 @@ object HistMath {
             hi += bw
             bins += 2
         }
-        val counts = IntArray(bins)
+        var counts = IntArray(bins)
         val errorSum = DoubleArray(bins)
         for (i in values.indices) {
             val bin = ((values[i] - lo) / bw).toInt().coerceIn(0, bins - 1)
             counts[bin]++
             errorSum[bin] += errors[i]
         }
-        val meanErr = DoubleArray(bins) { if (counts[it] > 0) errorSum[it] / counts[it] else 0.0 }
+        var meanErr = DoubleArray(bins) { if (counts[it] > 0) errorSum[it] / counts[it] else 0.0 }
+        if (fitErrors) {
+            // every error bar is centered on its column and reaches meanErr to both sides
+            var needLo = lo
+            var needHi = hi
+            for (i in 0 until bins) {
+                if (counts[i] == 0) continue
+                val center = lo + (i + 0.5) * bw
+                needLo = minOf(needLo, center - meanErr[i])
+                needHi = max(needHi, center + meanErr[i])
+            }
+            val before = ceil((lo - needLo) / bw - 1e-9).toInt().coerceAtLeast(0)
+            val after = ceil((needHi - hi) / bw - 1e-9).toInt().coerceAtLeast(0)
+            if (before > 0 || after > 0) {
+                val oldCounts = counts
+                val oldErr = meanErr
+                counts = IntArray(bins + before + after)
+                meanErr = DoubleArray(bins + before + after)
+                for (i in 0 until bins) {
+                    counts[i + before] = oldCounts[i]
+                    meanErr[i + before] = oldErr[i]
+                }
+                lo -= before * bw
+                hi += after * bw
+                bins += before + after
+            }
+        }
         // Each answer becomes a small bell (as wide as a column); their sum is the smooth curve.
         val curve = DoubleArray(CurvePoints)
         val norm = 1.0 / sqrt(2.0 * Math.PI)
@@ -144,7 +171,7 @@ private fun tickLabel(v: Double, step: Double): String {
  * tap the plot to choose between a line and dots.
  */
 @Composable
-internal fun HistogramChart(model: HistModel, line: Boolean, onBins: () -> Unit, onStyle: () -> Unit, modifier: Modifier) {
+internal fun HistogramChart(model: HistModel, style: Int, onBins: () -> Unit, onStyle: () -> Unit, modifier: Modifier) {
     val measurer = rememberTextMeasurer()
     val axis = mutedColor()
     val ink = MaterialTheme.colorScheme.primary
@@ -213,7 +240,7 @@ internal fun HistogramChart(model: HistModel, line: Boolean, onBins: () -> Unit,
             if (model.n == 0) {
                 val note = measurer.measure("waiting for answers…", tickStyle)
                 drawText(note, topLeft = Offset(left + (plotW - note.size.width) / 2f, top + (plotH - note.size.height) / 2f))
-            } else if (line) {
+            } else if (style == 0) {
                 val path = Path()
                 for (j in model.curve.indices) {
                     val x = left + plotW * j / (model.curve.size - 1)
@@ -223,8 +250,8 @@ internal fun HistogramChart(model: HistModel, line: Boolean, onBins: () -> Unit,
                 drawPath(path, ink, style = Stroke(3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
             } else {
                 val dotRadius = 4.5.dp.toPx()
-                // each dot has a pill behind it, as long as the average error of the answers in its column (± both ways)
-                clipRect(left = left, top = 0f, right = right + 12.dp.toPx(), bottom = size.height) {
+                // with error bars, each dot has a pill behind it, as long as the average error of the answers in its column (± both ways)
+                if (style == 2) clipRect(left = left, top = 0f, right = right + 12.dp.toPx(), bottom = size.height) {
                     for (i in model.counts.indices) {
                         if (model.counts[i] == 0) continue
                         val center = model.lo + (i + 0.5) * model.binWidth
@@ -266,7 +293,8 @@ internal fun ChartPanel(
     val version = Timemaster.historyVersion
     val data = remember(version, scope) { Timemaster.snapshot(scope) }
     val binMs = Timemaster.histBinMs
-    val model = remember(data, binMs) { HistMath.build(data.first, data.second, binMs / 1000.0) }
+    val style = Timemaster.histStyle
+    val model = remember(data, binMs, style) { HistMath.build(data.first, data.second, binMs / 1000.0, style == 2) }
     val names = if (scope == null) {
         Timemaster.enabledServers.joinToString("   •   ") { it.host } + "   •"
     } else {
@@ -291,7 +319,7 @@ internal fun ChartPanel(
             ScrollingLabel(names, Modifier.weight(1f))
         }
         Spacer(Modifier.height(12.dp))
-        HistogramChart(model, Timemaster.histLine, onBins, onStyle, Modifier.fillMaxWidth().weight(1f))
+        HistogramChart(model, style, onBins, onStyle, Modifier.fillMaxWidth().weight(1f))
     }
 }
 
@@ -381,12 +409,16 @@ internal fun BinsDialog(onDismiss: () -> Unit) {
 @Composable
 internal fun StyleDialog(onDismiss: () -> Unit) {
     InfoDialog("Draw the answers as…", onDismiss) {
-        ScopeRow("A continuous line", "Every answer is a small bell, and the curve is their sum.", Timemaster.histLine) {
-            Timemaster.selectHistLine(true)
+        ScopeRow("A continuous line", "Every answer is a small bell, and the curve is their sum.", Timemaster.histStyle == 0) {
+            Timemaster.selectHistStyle(0)
             onDismiss()
         }
-        ScopeRow("Dots", "One dot per column, as high as the number of answers in it.", !Timemaster.histLine) {
-            Timemaster.selectHistLine(false)
+        ScopeRow("Dots", "One dot per column, as high as the number of answers in it.", Timemaster.histStyle == 1) {
+            Timemaster.selectHistStyle(1)
+            onDismiss()
+        }
+        ScopeRow("Dots with error bars", "Each dot gets a faint bar as long as the average error of its answers. The x axis widens so all bars fit.", Timemaster.histStyle == 2) {
+            Timemaster.selectHistStyle(2)
             onDismiss()
         }
     }

@@ -110,8 +110,8 @@ object Timemaster {
     /** How wide one column of the histogram is, in ms. 0 picks a width that fits the data. */
     var histBinMs by mutableIntStateOf(0)
         private set
-    /** true: a continuous line, false: dots */
-    var histLine by mutableStateOf(true)
+    /** 0: a continuous line, 1: dots, 2: dots with error bars */
+    var histStyle by mutableIntStateOf(0)
         private set
     /** Counts up whenever an answer is added or the data is cleared, so screens know to redraw. */
     var historyVersion by mutableIntStateOf(0)
@@ -145,7 +145,8 @@ object Timemaster {
         requestsPaused = p.getBoolean("tmPaused", false)
         displayIntervalMs = p.getInt("tmDisplayMs", 5000).coerceAtLeast(0)
         histBinMs = p.getInt("tmBinMs", 0).coerceAtLeast(0)
-        histLine = p.getBoolean("tmHistLine", true)
+        histStyle = if (p.contains("tmHistStyle")) p.getInt("tmHistStyle", 0).coerceIn(0, 2)
+        else if (p.getBoolean("tmHistLine", true)) 0 else 1
         val saved = p.getString("tmServers", null)
         servers.clear()
         if (saved == null) {
@@ -230,9 +231,9 @@ object Timemaster {
         prefs?.edit()?.putInt("tmBinMs", histBinMs)?.apply()
     }
 
-    fun selectHistLine(value: Boolean) {
-        histLine = value
-        prefs?.edit()?.putBoolean("tmHistLine", value)?.apply()
+    fun selectHistStyle(value: Int) {
+        histStyle = value.coerceIn(0, 2)
+        prefs?.edit()?.putInt("tmHistStyle", histStyle)?.apply()
     }
 
     /** Δt and error (both in seconds) of the kept answers, from one server or (null) from all of them. */

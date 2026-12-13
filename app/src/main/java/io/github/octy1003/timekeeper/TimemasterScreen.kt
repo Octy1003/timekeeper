@@ -414,11 +414,21 @@ private fun FormulaLine(onClick: () -> Unit) {
 }
 
 /** Its lap is how often the displayed Δt updates. Always lit. Tap: update now. Press and hold: stop or resume asking. */
+/** Remembers where the stopwatch hand was when the display last updated. Not state: only read while drawing. */
+private class HandState {
+    var shownAt = 0L
+    var changedAt = 0L
+    var from = 0f
+    var last = 0f
+}
+
 @Composable
 private fun TimemasterStopwatch(modifier: Modifier) {
-    val rate = ViewSettings.dialRefreshMs
     val haptics = LocalHapticFeedback.current
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    val periodMs = (if (Timemaster.displayIntervalMs <= 0) Timemaster.stepMs else Timemaster.displayIntervalMs.toLong()).coerceAtLeast(1L)
+    // a hand that turns in two seconds or less is redrawn every frame, whatever the refresh setting says
+    val rate = if (periodMs <= 2000L) 0 else ViewSettings.dialRefreshMs
     LaunchedEffect(rate) {
         if (rate <= 0) {
             while (true) withFrameMillis { now = SystemClock.elapsedRealtime() }
@@ -429,9 +439,20 @@ private fun TimemasterStopwatch(modifier: Modifier) {
             }
         }
     }
-    val periodMs = (if (Timemaster.displayIntervalMs <= 0) Timemaster.stepMs else Timemaster.displayIntervalMs.toLong()).coerceAtLeast(1L)
     val shownAt = Timemaster.shownAt
-    val fraction = if (shownAt == 0L) 0f else ((now - shownAt).toFloat() / periodMs).coerceIn(0f, 1f)
+    val fresh = if (shownAt == 0L) 0f else ((now - shownAt).toFloat() / periodMs).coerceIn(0f, 1f)
+    // When the display updates, the hand may be a bit before or at 12 o'clock. Instead of jumping back, it
+    // hurries on through 12 (160 ms) and carries on from there, so it never snaps, even with many requests a second.
+    val hand = remember { HandState() }
+    if (hand.shownAt != shownAt) {
+        hand.from = hand.last
+        hand.changedAt = now
+        hand.shownAt = shownAt
+    }
+    val t = ((now - hand.changedAt) / 160f).coerceIn(0f, 1f)
+    val unwrapped = if (t < 1f) hand.from + (1f + fresh - hand.from) * (t * t * (3f - 2f * t)) else fresh
+    hand.last = if (unwrapped >= 1f && t < 1f) unwrapped - 1f else unwrapped
+    val fraction = unwrapped
     val description = if (Timemaster.requestsPaused) {
         "Asking servers is stopped. Tap to update the display now, press and hold to resume."
     } else {
