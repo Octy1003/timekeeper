@@ -248,7 +248,9 @@ private fun Stopwatch(modifier: Modifier) {
         else -> Calibrator.intervalSec * 1000L
     }.coerceAtLeast(1L)
     val fresh = when {
-        measuring -> 1f
+        // A new lap starts with the measurement. Not 1f: `last` (the hand's key) changes right here, and a hand
+        // that starts the lap at 1 is held at 12 o'clock for the whole lap, because it never runs backwards.
+        measuring -> 0f
         last == 0L -> 0f
         else -> ((now - last).toFloat() / periodMs).coerceIn(0f, 1f)
     }
