@@ -41,7 +41,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -113,10 +116,21 @@ private fun <T : Any> LazyItemScope.EditRow(
                 .padding(horizontal = 20.dp),
             contentAlignment = if (swipeX > 0f) Alignment.CenterStart else Alignment.CenterEnd,
         ) {
-            Icon(Icons.Filled.Delete, contentDescription = "Remove", tint = MaterialTheme.colorScheme.onError)
+            // decoration only (the row has a "Remove" action for screen readers), so no label of its own
+            Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.onError)
         }
         Row(
             Modifier
+                // for screen readers: dragging and swiping need a finger, so the same things are offered as actions
+                .semantics(mergeDescendants = true) {
+                    customActions = buildList {
+                        add(CustomAccessibilityAction("Remove") { onRemove(); true })
+                        if (reorderable) {
+                            add(CustomAccessibilityAction("Move up") { onMove(-1) })
+                            add(CustomAccessibilityAction("Move down") { onMove(1) })
+                        }
+                    }
+                }
                 .offset { IntOffset(swipeX.roundToInt(), 0) }
                 .fillMaxWidth()
                 .height(rowHeight)
@@ -179,7 +193,8 @@ private fun <T : Any> LazyItemScope.EditRow(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Filled.DragHandle, contentDescription = "Drag to reorder", tint = dim)
+                    // screen readers get "Move up" / "Move down" on the row instead of a handle they can't drag
+                    Icon(Icons.Filled.DragHandle, contentDescription = null, tint = dim)
                 }
             }
         }

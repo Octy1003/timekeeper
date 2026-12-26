@@ -5,6 +5,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -36,6 +37,9 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -291,8 +295,33 @@ internal fun HistogramChart(model: HistModel, style: Int, onBins: () -> Unit, on
             }
         }
         Column(Modifier.matchParentSize()) {
-            Box(Modifier.weight(1f).fillMaxWidth().clickable(interactionSource = noRipple, indication = null, onClick = onStyle))
-            Box(Modifier.height(xStrip).fillMaxWidth().clickable(interactionSource = noRipple2, indication = null, onClick = onBins))
+            // the two tap areas have no visible label, so screen readers get one
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .semantics { contentDescription = "Histogram of the answers, ${model.n} in total" }
+                    .clickable(
+                        interactionSource = noRipple,
+                        indication = null,
+                        onClickLabel = "Switch between line and dots",
+                        role = Role.Button,
+                        onClick = onStyle,
+                    ),
+            )
+            Box(
+                Modifier
+                    .height(xStrip)
+                    .fillMaxWidth()
+                    .semantics { contentDescription = "Column width" }
+                    .clickable(
+                        interactionSource = noRipple2,
+                        indication = null,
+                        onClickLabel = "Choose the column width",
+                        role = Role.Button,
+                        onClick = onBins,
+                    ),
+            )
         }
     }
 }
@@ -391,7 +420,7 @@ private fun ScopeRow(title: String, note: String?, selected: Boolean, onClick: (
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

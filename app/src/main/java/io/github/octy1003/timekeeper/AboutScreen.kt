@@ -6,6 +6,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +46,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -318,11 +323,12 @@ private fun CustomValuesPage(modifier: Modifier, onBack: () -> Unit) {
                 }
                 TextButton(
                     onClick = { LocationStore.remove(place) },
+                    modifier = Modifier.semantics { contentDescription = "Remove ${place.name}" },
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
                 ) { Text("Remove", fontFamily = AboutMono) }
             }
         }
-        ModePill("Add location", false, true, { addingLocation = true }, Modifier.fillMaxWidth())
+        ModePill("Add location", false, true, { addingLocation = true }, Modifier.fillMaxWidth(), button = true)
 
         SectionTitle("Measuring")
         SwitchRow(
@@ -373,7 +379,7 @@ private fun SwitchRow(title: String, detail: String, checked: Boolean, onChange:
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .clickable { onChange(!checked) }
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -382,7 +388,8 @@ private fun SwitchRow(title: String, detail: String, checked: Boolean, onChange:
             Text(detail, fontSize = 12.sp, fontFamily = AboutMono, color = mutedText())
         }
         Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = onChange)
+        // the whole row toggles (above), so the switch itself only shows the state
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 
@@ -404,6 +411,7 @@ private fun PaletteRow(palette: SavedPalette) {
         Text(palette.name, fontSize = 14.sp, fontFamily = AboutMono, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
         TextButton(
             onClick = { ThemeSettings.deletePalette(palette) },
+            modifier = Modifier.semantics { contentDescription = "Delete ${palette.name}" },
             colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
         ) { Text("Delete", fontFamily = AboutMono, fontSize = 12.sp) }
     }
@@ -465,14 +473,26 @@ internal fun SectionTitle(text: String) {
 }
 
 @Composable
-private fun ModePill(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit, modifier: Modifier) {
+private fun ModePill(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier,
+    /** a plain button (like "Add location") instead of one choice out of several */
+    button: Boolean = false,
+) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(50)
     Box(
         modifier
             .clip(shape)
             .then(if (selected) Modifier.background(colors.primary) else Modifier.border(1.dp, colors.outline, shape))
-            .clickable(enabled = enabled, onClick = onClick)
+            // for screen readers: a choice says whether it is the chosen one, a button says it is a button
+            .then(
+                if (button) Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                else Modifier.selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick),
+            )
             .padding(vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {

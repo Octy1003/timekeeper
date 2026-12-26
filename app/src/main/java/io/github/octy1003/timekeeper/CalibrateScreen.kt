@@ -5,6 +5,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -51,6 +53,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -341,7 +344,7 @@ private fun ServerDialog(onDismiss: () -> Unit) {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clickable {
+                            .selectable(selected = host == Calibrator.server, role = Role.RadioButton) {
                                 Calibrator.selectServer(host)
                                 onDismiss()
                             }
@@ -445,7 +448,7 @@ private fun IntervalOptions(onDismiss: () -> Unit) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .clickable {
+                    .selectable(selected = sec == Calibrator.intervalSec, role = Role.RadioButton) {
                         Calibrator.selectInterval(sec)
                         onDismiss()
                     }
@@ -471,7 +474,7 @@ private fun IntervalSwitches() {
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .clickable { Calibrator.selectAutoPaused(!Calibrator.autoPaused) }
+                .toggleable(value = Calibrator.autoPaused, role = Role.Checkbox) { Calibrator.selectAutoPaused(it) }
                 .padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -490,7 +493,7 @@ private fun IntervalSwitches() {
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .clickable { ViewSettings.selectPausedShowsAge(!ViewSettings.pausedShowsAge) }
+                .toggleable(value = ViewSettings.pausedShowsAge, role = Role.Checkbox) { ViewSettings.selectPausedShowsAge(it) }
                 .padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
