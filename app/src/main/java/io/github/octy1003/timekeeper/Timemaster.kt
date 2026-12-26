@@ -89,6 +89,8 @@ object Timemaster {
     /** how many answers the histogram keeps (the newest ones) */
     const val HISTORY_MAX = 1000
     private const val MAX_BACKOFF_MS = 15 * 60_000L
+    /** after the tab opens, the first request waits this long, so the dot is seen moving on from where it was */
+    private const val SETTLE_MS = 400L
     /** answers from servers with a higher stratum are ignored: 15 and 16 mean "not synchronized" */
     const val MAX_STRATUM = 8
     private val HostPattern = Regex("^[a-z0-9][a-z0-9.:-]{0,252}$")
@@ -143,8 +145,14 @@ object Timemaster {
     private var appVisible = false
     private var held = false
     private var holdToken = 0
-    /** the server asked last: a reopened tab goes on with the next one, so the top of the list isn't asked more often */
-    private var lastRequestedHost: String? = null
+    /**
+     * The server asked last: a reopened tab goes on with the next one, so the top of the list isn't asked more often.
+     * The list shows its dot here when the tab opens, and the dot then slides on to the next server.
+     */
+    var lastRequestedHost by mutableStateOf<String?>(null)
+        private set
+    /** when the last request went out (elapsedRealtime), kept across tab changes so the rhythm carries on; 0 if none yet */
+    private var lastTickAt = 0L
     private var prefs: SharedPreferences? = null
 
     val enabledServers: List<TmServer> get() = servers.filter { it.enabled }
@@ -366,7 +374,8 @@ object Timemaster {
     }
 
     private suspend fun requestLoop() {
-        var lastTickAt = 0L
+        // A reopened tab first shows the dot where it was and lets it slide on, instead of jumping there at once.
+        val openedAt = SystemClock.elapsedRealtime()
         while (true) {
             val list = askable
             if (held || requestsPaused || list.isEmpty()) {
@@ -376,7 +385,7 @@ object Timemaster {
             }
             val now = SystemClock.elapsedRealtime()
             // keep the rhythm of one request every stepMs, whatever changed in the settings meanwhile
-            val dueAt = if (lastTickAt == 0L) now else lastTickAt + stepMs
+            val dueAt = if (lastTickAt == 0L) now else max(lastTickAt + stepMs, openedAt + SETTLE_MS)
             if (now < dueAt) {
                 withTimeoutOrNull(dueAt - now) { wake.receive() }
                 continue

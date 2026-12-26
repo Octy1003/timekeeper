@@ -274,17 +274,20 @@ private fun ServerSection(onEdit: () -> Unit, onRate: () -> Unit) {
     // as many rows as fit; sideways there is less height
     val pageSize = if (landscape) 3 else ((screenHeightDp * 0.12f) / ServerRowDp).toInt().coerceIn(3, 6)
     val pages = ((enabled.size + pageSize - 1) / pageSize).coerceAtLeast(1)
-    val activeIdx = enabled.indexOfFirst { it.host == Timemaster.activeHost }
+    // The dot sits on the server being asked. Between two requests of a reopened tab (and while the tab is opening)
+    // that is the one asked last, so the list opens on its page with the dot there, and the dot then slides on.
+    val dotHost = Timemaster.activeHost ?: if (Timemaster.requestsPaused) null else Timemaster.lastRequestedHost
+    val activeIdx = enabled.indexOfFirst { it.host == dotHost }
 
-    var shownPage by remember { mutableIntStateOf(0) }
-    val page = shownPage.coerceIn(0, pages - 1)
     val density = LocalDensity.current
     val rowPx = with(density) { ServerRowDp.dp.toPx() }
     val dotPx = with(density) { 8.dp.toPx() }
     val dotX = with(density) { 10.dp.roundToPx() }
-    val dotY = remember { Animatable(0f) }
-    val dotAlpha = remember { Animatable(0f) }
-    var dotVisible by remember { mutableStateOf(false) }
+    var shownPage by remember { mutableIntStateOf(if (activeIdx >= 0) activeIdx / pageSize else 0) }
+    val page = shownPage.coerceIn(0, pages - 1)
+    val dotY = remember { Animatable(if (activeIdx >= 0) (activeIdx % pageSize) * rowPx + (rowPx - dotPx) / 2f else 0f) }
+    val dotAlpha = remember { Animatable(if (activeIdx >= 0) 1f else 0f) }
+    var dotVisible by remember { mutableStateOf(activeIdx >= 0) }
     val hopMs = (Timemaster.stepMs * 0.6f).toInt().coerceIn(150, 700)
     // fades are shorter when the dot moves on quickly
     val fadeMs = (Timemaster.stepMs * 0.4f).toInt().coerceIn(80, 250)
@@ -436,16 +439,24 @@ private fun FormulaLine(onClick: () -> Unit) {
     }
 }
 
-/** Its lap is how often the displayed Δt updates. Always lit. Tap: update now. Press and hold: stop or resume asking. */
+/**
+ * Its lap is how often the displayed Δt updates. Lit while servers are being asked. Tap: update now.
+ * Press and hold: stop or resume asking. While asking is stopped it is dark, rests at 12 and doesn't move,
+ * because nothing is going on that it could show, and a tap has nothing to do.
+ */
 @Composable
 private fun TimemasterStopwatch(modifier: Modifier) {
     val haptics = LocalHapticFeedback.current
+    val stopped = Timemaster.requestsPaused
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     val periodMs = (if (Timemaster.displayIntervalMs <= 0) Timemaster.stepMs else Timemaster.displayIntervalMs.toLong()).coerceAtLeast(1L)
     // a hand that turns in two seconds or less is redrawn every frame, whatever the refresh setting says
     val rate = if (periodMs <= 2000L) 0 else ViewSettings.dialRefreshMs
-    LaunchedEffect(rate) {
-        if (rate <= 0) {
+    LaunchedEffect(rate, stopped) {
+        if (stopped) {
+            // nothing moves, so nothing needs redrawing
+            now = SystemClock.elapsedRealtime()
+        } else if (rate <= 0) {
             while (true) withFrameMillis { now = SystemClock.elapsedRealtime() }
         } else {
             while (true) {
@@ -457,19 +468,20 @@ private fun TimemasterStopwatch(modifier: Modifier) {
     val shownAt = Timemaster.shownAt
     val fresh = if (shownAt == 0L) 0f else ((now - shownAt).toFloat() / periodMs).coerceIn(0f, 1f)
     val hand = remember { SmoothHand() }
-    val fraction = hand.fraction(shownAt, fresh, now)
-    val description = if (Timemaster.requestsPaused) {
-        "Asking servers is stopped. Tap to update the display now, press and hold to resume."
+    val handFraction = hand.fraction(shownAt, fresh, now)
+    val fraction = if (stopped) 0f else handFraction
+    val description = if (stopped) {
+        "Asking servers is stopped. Press and hold to resume."
     } else {
         "Time until the displayed offset updates. Tap to update now, press and hold to stop asking servers."
     }
     StopwatchDial(
         modifier = modifier,
         fraction = fraction,
-        solid = periodMs < 1000L,
-        lit = true,
+        solid = !stopped && periodMs < 1000L,
+        lit = !stopped,
         description = description,
-        onClick = { Timemaster.publishNow() },
+        onClick = { if (!stopped) Timemaster.publishNow() },
         onLongClick = {
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
             Timemaster.selectRequestsPaused(!Timemaster.requestsPaused)
