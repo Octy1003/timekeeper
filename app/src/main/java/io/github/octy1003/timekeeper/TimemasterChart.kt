@@ -5,6 +5,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,7 +26,10 @@ import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,6 +42,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -50,6 +56,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.exp
+import kotlin.math.hypot
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -208,11 +215,12 @@ private fun tickLabel(v: Double, step: Double): String {
 // ---- the chart ---------------------------------------------------------------------------------------
 
 /**
- * A histogram of Δt with axes. Tap the bottom strip (the x axis) to choose the column width,
- * tap the plot to choose between a line and dots.
+ * A histogram of Δt with axes. Tap the bottom strip (the x axis) to choose the column width, the left strip
+ * (the y axis) to choose between a line and dots, and a dot in the plot to see the answers it is made of.
+ * [onDot] gets the column and whether it is the hollow dot (answers left out of the estimate).
  */
 @Composable
-internal fun HistogramChart(model: HistModel, style: Int, onBins: () -> Unit, onStyle: () -> Unit, modifier: Modifier) {
+internal fun HistogramChart(model: HistModel, style: Int, onBins: () -> Unit, onStyle: () -> Unit, onDot: (Int, Boolean) -> Unit, modifier: Modifier) {
     val measurer = rememberTextMeasurer()
     val axis = mutedColor()
     val ink = MaterialTheme.colorScheme.primary
@@ -327,19 +335,60 @@ internal fun HistogramChart(model: HistModel, style: Int, onBins: () -> Unit, on
         }
         Column(Modifier.matchParentSize()) {
             // the two tap areas have no visible label, so screen readers get one
-            Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .semantics { contentDescription = "Histogram of the answers, ${model.n} in total" }
-                    .clickable(
-                        interactionSource = noRipple,
-                        indication = null,
-                        onClickLabel = "Switch between line and dots",
-                        role = Role.Button,
-                        onClick = onStyle,
-                    ),
-            )
+            Row(Modifier.weight(1f).fillMaxWidth()) {
+                // the strip with the y axis and its numbers (the plot starts 60 dp from the left, see the Canvas above)
+                Box(
+                    Modifier
+                        .width(60.dp)
+                        .fillMaxHeight()
+                        .semantics { contentDescription = "Vertical axis, number of answers" }
+                        .clickable(
+                            interactionSource = noRipple,
+                            indication = null,
+                            onClickLabel = "Switch between line and dots",
+                            role = Role.Button,
+                            onClick = onStyle,
+                        ),
+                )
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .semantics { contentDescription = "Histogram of the answers, ${model.n} in total. Tap a dot to see its answers." }
+                        .pointerInput(model, style) {
+                            detectTapGestures { pos ->
+                                // same geometry as the Canvas: the plot ends 30 dp before the right edge, starts 38 dp below the top
+                                val plotW = size.width - 30.dp.toPx()
+                                val bottom = size.height.toFloat()
+                                val plotH = bottom - 38.dp.toPx()
+                                val reach = 32.dp.toPx()
+                                val columnHalf = max((model.binWidth / (model.hi - model.lo)).toFloat() * plotW / 2f, reach / 2f)
+                                var best: Pair<Int, Boolean>? = null
+                                var bestDist = Float.MAX_VALUE
+                                for (i in model.counts.indices) {
+                                    val cx = ((i + 0.5) * model.binWidth / (model.hi - model.lo)).toFloat() * plotW
+                                    for (leftOut in listOf(false, true)) {
+                                        val n = if (leftOut) model.excluded[i] else model.counts[i]
+                                        if (n == 0) continue
+                                        val cy = bottom - (n / model.yTop).toFloat() * plotH
+                                        val dx = abs(pos.x - cx)
+                                        val dy = abs(pos.y - cy)
+                                        // dots: the one within reach of the finger. Line: dots aren't drawn, so the column under the finger.
+                                        val dist = if (style == 0) (if (dx <= columnHalf) dx * 1000f + dy else Float.MAX_VALUE) else {
+                                            val d = hypot(dx, dy)
+                                            if (d <= reach) d else Float.MAX_VALUE
+                                        }
+                                        if (dist < bestDist) {
+                                            bestDist = dist
+                                            best = i to leftOut
+                                        }
+                                    }
+                                }
+                                best?.let { onDot(it.first, it.second) }
+                            }
+                        },
+                )
+            }
             Box(
                 Modifier
                     .height(xStrip)
@@ -372,6 +421,8 @@ internal fun ChartPanel(
     val binMs = Timemaster.histBinMs
     val style = Timemaster.histStyle
     val model = remember(data, binMs, style) { HistMath.build(data.deltas, data.errors, data.used, binMs / 1000.0, style == 2) }
+    // the dot that was tapped, with its answers as they were at that moment
+    var tapped by remember { mutableStateOf<DotInfo?>(null) }
     val names = if (scope == null) {
         Timemaster.enabledServers.joinToString("   •   ") { it.host } + "   •"
     } else {
@@ -396,8 +447,19 @@ internal fun ChartPanel(
             ScrollingLabel(names, Modifier.weight(1f))
         }
         Spacer(Modifier.height(12.dp))
-        HistogramChart(model, style, onBins, onStyle, Modifier.fillMaxWidth().weight(1f))
+        HistogramChart(
+            model, style, onBins, onStyle,
+            onDot = { column, leftOut ->
+                val bins = model.counts.size
+                fun columnOf(v: Double) = ((v - model.lo) / model.binWidth).toInt().coerceIn(0, bins - 1)
+                val answers = data.points.filterIndexed { k, _ -> columnOf(data.deltas[k]) == column && data.used[k] == !leftOut }
+                val from = model.lo + column * model.binWidth
+                tapped = DotInfo(from, from + model.binWidth, leftOut, answers)
+            },
+            modifier = Modifier.fillMaxWidth().weight(1f),
+        )
     }
+    tapped?.let { DotDialog(it, onDismiss = { tapped = null }) }
 }
 
 /** Text that scrolls past with faded ends when it is too long, and stays still (no fade) when it fits. */

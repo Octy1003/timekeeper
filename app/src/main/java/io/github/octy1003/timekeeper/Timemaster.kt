@@ -49,10 +49,14 @@ class TmServer(val host: String, enabled: Boolean) {
 class TmPoint(val host: String, val deltaSec: Double, val errorSec: Double) {
     /** False when the formula left this answer out of the estimate made right after it arrived. Set once. */
     var used: Boolean = true
+    /** why it was left out, when the formula said */
+    var reason: String? = null
+    /** when it arrived: the time, in ms since 1970 */
+    val atMs: Long = TimeSource.nowMillis()
 }
 
 /** What the histogram draws: Δt and error of every kept answer (seconds), and whether the estimate used it. */
-class HistSnapshot(val deltas: DoubleArray, val errors: DoubleArray, val used: BooleanArray)
+class HistSnapshot(val deltas: DoubleArray, val errors: DoubleArray, val used: BooleanArray, val points: List<TmPoint>)
 
 /** What pasting a list of servers did: how many were added, and how many lines were ignored as invalid or already known. */
 class AddResult(val added: Int, val ignored: Int)
@@ -92,7 +96,7 @@ data class Combined(
 )
 
 /** One server's answer as the formula saw it. [share] is how much of the result came from it (0 when left out). */
-class CombinedInput(val host: String, val offsetNs: Long, val errorNs: Long, val used: Boolean, val share: Double)
+class CombinedInput(val host: String, val offsetNs: Long, val errorNs: Long, val used: Boolean, val share: Double, val reason: String? = null)
 
 /**
  * Asks many NTP servers one after the other and combines the answers.
@@ -314,6 +318,7 @@ object Timemaster {
             chosen.map { it.deltaSec }.toDoubleArray(),
             chosen.map { it.errorSec }.toDoubleArray(),
             chosen.map { it.used }.toBooleanArray(),
+            chosen,
         )
     }
 
@@ -473,7 +478,9 @@ object Timemaster {
                 // was this answer part of the estimate made right after it arrived? (the histogram draws the others hollow)
                 val point = recorded
                 if (point != null) {
-                    point.used = combined?.inputs?.firstOrNull { it.host == server.host }?.used ?: true
+                    val input = combined?.inputs?.firstOrNull { it.host == server.host }
+                    point.used = input?.used ?: true
+                    point.reason = input?.reason
                     historyVersion++
                 }
             } catch (e: CancellationException) {

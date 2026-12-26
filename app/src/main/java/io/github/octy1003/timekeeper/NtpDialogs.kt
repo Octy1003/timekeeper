@@ -134,7 +134,7 @@ internal fun CalculationDialog(combined: Combined?, onDismiss: () -> Unit) {
             val verdict = if (input.used) {
                 "used, ${String.format(Locale.ROOT, "%.0f", input.share * 100)} % of the result"
             } else {
-                "left out: it doesn't agree with most of the others"
+                "left out: ${input.reason ?: "it doesn't agree with most of the others"}"
             }
             Fact(input.host, signedMs(-input.offsetNs), "± ${ms3(input.errorNs)} · $verdict")
         }
@@ -144,5 +144,37 @@ internal fun CalculationDialog(combined: Combined?, onDismiss: () -> Unit) {
             Text("The numbers in between", fontWeight = FontWeight.Bold, fontSize = 14.sp)
             combined.steps.forEach { (label, value) -> Fact(label, value) }
         }
+    }
+}
+
+/** What a tap on a dot of the histogram shows: the column it stands for and the answers in it. */
+internal class DotInfo(val fromSec: Double, val toSec: Double, val leftOut: Boolean, val answers: List<TmPoint>)
+
+private fun secToMs(sec: Double): String = String.format(Locale.ROOT, "%+.1f ms", sec * 1000)
+
+@Composable
+internal fun DotDialog(info: DotInfo, onDismiss: () -> Unit) {
+    InfoDialog(if (info.leftOut) "A hollow dot" else "A dot", onDismiss) {
+        val n = info.answers.size
+        Body(
+            if (info.leftOut) "This dot is $n answers that were left out of the estimate."
+            else "This dot is $n answers that were used in the estimate.",
+        )
+        Fact("Δt from", secToMs(info.fromSec), "The column the dot stands for covers Δt from here…")
+        Fact("Δt up to", secToMs(info.toSec), "…up to here.")
+        if (n > 0) {
+            Fact("Average Δt", secToMs(info.answers.map { it.deltaSec }.average()))
+            Fact("Average error", "± " + String.format(Locale.ROOT, "%.1f ms", info.answers.map { it.errorSec }.average() * 1000))
+        }
+        Spacer(Modifier.height(4.dp))
+        Text("The measurements", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        val shown = info.answers.sortedByDescending { it.atMs }.take(40)
+        shown.forEach { p ->
+            val time = TimeOfDay.format(Instant.ofEpochMilli(p.atMs))
+            val why = if (!p.used) " · left out: ${p.reason ?: "it didn't agree with most of the others"}" else ""
+            Fact(p.host, secToMs(p.deltaSec), "± ${String.format(Locale.ROOT, "%.1f ms", p.errorSec * 1000)} · $time UTC$why")
+        }
+        if (n > shown.size) Body("…and ${n - shown.size} older ones.")
+        Body("Newest first. Δt is what each server answered when it was asked.")
     }
 }
