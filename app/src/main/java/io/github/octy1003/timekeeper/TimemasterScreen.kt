@@ -103,7 +103,7 @@ fun TimemasterScreen(modifier: Modifier = Modifier) {
     val scope = scopeHost?.takeIf { host -> Timemaster.servers.any { it.host == host } }
 
     val shown = Timemaster.shown
-    val clockNow: () -> Long = { Timemaster.nowMillis() }
+    val clockNow: (Long) -> Long = { Timemaster.millisAtElapsed(it) }
 
     val main: @Composable () -> Unit = {
         MainBlock(
@@ -190,7 +190,7 @@ fun TimemasterScreen(modifier: Modifier = Modifier) {
 /** The title, the server list, the formula line and the clock: everything above the histogram. */
 @Composable
 private fun MainBlock(
-    clockNow: () -> Long,
+    clockNow: (Long) -> Long,
     onEdit: () -> Unit,
     onRate: () -> Unit,
     onDisplay: () -> Unit,

@@ -40,7 +40,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameMillis
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -224,7 +224,8 @@ internal fun InfoDialog(title: String, onDismiss: () -> Unit, content: @Composab
 internal fun FilmDialog(
     errorNs: Long?,
     syncedAtElapsedMs: Long?,
-    nowMs: () -> Long,
+    /** the time in ms at a frame, given that frame's moment on the elapsedRealtimeNanos() clock */
+    nowMs: (Long) -> Long,
     hold: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -237,11 +238,12 @@ internal fun FilmDialog(
             hold(false)
         }
     }
-    var ms by remember { mutableLongStateOf(nowMs()) }
+    var ms by remember { mutableLongStateOf(nowMs(SystemClock.elapsedRealtimeNanos())) }
     var elapsed by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(Unit) {
-        while (true) withFrameMillis {
-            ms = nowMs()
+        // the time is worked out for the frame (its steady vsync time stamp), not for whenever this code happens to run
+        while (true) withFrameNanos { frameNs ->
+            ms = nowMs(frameElapsedNs(frameNs))
             elapsed = SystemClock.elapsedRealtime()
         }
     }
@@ -304,12 +306,13 @@ internal fun FilmDialog(
 internal fun BigClock(
     modifier: Modifier = Modifier,
     onMillisClick: () -> Unit = {},
-    nowMs: () -> Long = { TimeSource.nowMillis() },
+    /** the time in ms at a frame, given that frame's moment on the elapsedRealtimeNanos() clock */
+    nowMs: (Long) -> Long = { TimeSource.millisAtElapsed(it) },
 ) {
-    var ms by remember { mutableLongStateOf(nowMs()) }
+    var ms by remember { mutableLongStateOf(nowMs(SystemClock.elapsedRealtimeNanos())) }
     LaunchedEffect(Unit) {
         while (true) {
-            withFrameMillis { ms = nowMs() }
+            withFrameNanos { frameNs -> ms = nowMs(frameElapsedNs(frameNs)) }
         }
     }
     val offsetSec = ClockZone.zone().rules.getOffset(Instant.ofEpochMilli(ms)).totalSeconds
@@ -419,6 +422,18 @@ internal fun errorPartsNs(errorNs: Long?): Pair<String, String> {
     val ms = (errorNs + 500_000L) / 1_000_000L
     return "±${ms / 1000}" to String.format(Locale.ROOT, ".%03d", ms % 1000)
 }
+
+/**
+ * How long after a frame's time stamp its pixels are really on the screen, in ns. The big clocks show the time at
+ * the frame's time stamp plus this. Not measured yet: 0 means "at the time stamp", which is probably one or two
+ * display frames too early (about 11 to 22 ms at 90 Hz). To find the right value, film the phone next to a reference
+ * and change this until the two agree.
+ */
+internal const val DISPLAY_DELAY_NS = 0L
+
+/** The time stamp Compose gives a frame callback (on the nanoTime clock) as a moment on elapsedRealtimeNanos(). */
+internal fun frameElapsedNs(frameNs: Long): Long =
+    frameNs + (SystemClock.elapsedRealtimeNanos() - System.nanoTime()) + DISPLAY_DELAY_NS
 
 /** Fades the left and right edges of a row, like in the mockup's city ticker. */
 internal fun Modifier.fadeEdges(fade: Dp = 24.dp): Modifier = this

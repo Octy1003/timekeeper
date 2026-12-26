@@ -172,7 +172,7 @@ fun CalibrateScreen(modifier: Modifier = Modifier) {
         FilmDialog(
             errorNs = sample?.errorNs,
             syncedAtElapsedMs = sample?.measuredAtElapsedMs,
-            nowMs = { TimeSource.nowMillis() },
+            nowMs = { TimeSource.millisAtElapsed(it) },
             hold = { Calibrator.hold(it) },
             onDismiss = { showFilm = false },
         )

@@ -38,6 +38,8 @@ object TimeSource {
         return base + elapsedNs
     }
 
+    fun millisAtElapsed(elapsedNs: Long): Long = Math.floorDiv(nanosAtElapsed(elapsedNs), 1_000_000L)
+
     fun nowNanos(): Long = nanosAtElapsed(SystemClock.elapsedRealtimeNanos())
     fun nowMillis(): Long = Math.floorDiv(nowNanos(), 1_000_000L)
     fun now(): Instant = Instant.ofEpochMilli(nowMillis())

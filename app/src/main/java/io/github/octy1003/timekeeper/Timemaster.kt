@@ -159,9 +159,13 @@ object Timemaster {
      * The Timemaster clock in ms: the combined server time, worked out from the phone's elapsed-time clock like
      * [TimeSource] does. Before the first answer it is the phone's own clock.
      */
-    fun nowMillis(): Long {
-        val base = shownServerMinusBootNs ?: return System.currentTimeMillis()
-        return Math.floorDiv(base + SystemClock.elapsedRealtimeNanos(), 1_000_000L)
+    fun nowMillis(): Long = millisAtElapsed(SystemClock.elapsedRealtimeNanos())
+
+    /** The Timemaster clock at a moment on the elapsedRealtimeNanos() clock, in ms. */
+    fun millisAtElapsed(elapsedNs: Long): Long {
+        val base = shownServerMinusBootNs
+            ?: return System.currentTimeMillis() + (elapsedNs - SystemClock.elapsedRealtimeNanos()) / 1_000_000L
+        return Math.floorDiv(base + elapsedNs, 1_000_000L)
     }
 
     fun init(context: Context) {
