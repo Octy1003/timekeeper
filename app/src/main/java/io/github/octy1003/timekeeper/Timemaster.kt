@@ -132,6 +132,20 @@ object Timemaster {
     /** false: ask only while the Timemaster tab is open. true: ask while the app is on screen, whichever tab. */
     var askWhileAppOpen by mutableStateOf(false)
         private set
+    // The filters (the menu at the top right of the histogram). An answer that fails one is left out of the estimate,
+    // before the formula sees the rest. null = that rule is off.
+    var filterMaxErrorMs by mutableStateOf<Double?>(null)
+        private set
+    var filterMaxDistanceMs by mutableStateOf<Double?>(null)
+        private set
+    /** true: the distance is measured from the median of the answers. false: from [filterAroundMs]. */
+    var filterAroundMedian by mutableStateOf(false)
+        private set
+    var filterAroundMs by mutableStateOf(0.0)
+        private set
+    val filterActive: Boolean get() = filterMaxErrorMs != null || filterMaxDistanceMs != null
+    /** every answer was filtered out, so there is nothing to show (and the old number would be misleading) */
+    private var rejectedAll = false
     /** how often the displayed Δt updates, in ms. 0 means after every request. */
     var displayIntervalMs by mutableIntStateOf(5000)
         private set
@@ -210,6 +224,10 @@ object Timemaster {
         perServerSec = p.getInt("tmPerServerSec", 30).coerceAtLeast(15)
         requestsPaused = p.getBoolean("tmPaused", false)
         askWhileAppOpen = p.getBoolean("tmAskWholeApp", false)
+        filterMaxErrorMs = p.getString("tmFiltErr", null)?.toDoubleOrNull()
+        filterMaxDistanceMs = p.getString("tmFiltDist", null)?.toDoubleOrNull()
+        filterAroundMedian = p.getBoolean("tmFiltMedian", false)
+        filterAroundMs = p.getString("tmFiltAround", null)?.toDoubleOrNull() ?: 0.0
         displayIntervalMs = p.getInt("tmDisplayMs", 5000).coerceAtLeast(0)
         histBinMs = p.getInt("tmBinMs", 0).coerceAtLeast(0)
         histStyle = if (p.contains("tmHistStyle")) p.getInt("tmHistStyle", 0).coerceIn(0, 2)
@@ -280,6 +298,21 @@ object Timemaster {
         perServerSec = sec.coerceAtLeast(15)
         prefs?.edit()?.putInt("tmPerServerSec", perServerSec)?.apply()
         wake.trySend(Unit)
+    }
+
+    fun selectFilter(maxErrorMs: Double?, maxDistanceMs: Double?, aroundMedian: Boolean, aroundMs: Double) {
+        filterMaxErrorMs = maxErrorMs
+        filterMaxDistanceMs = maxDistanceMs
+        filterAroundMedian = aroundMedian
+        filterAroundMs = aroundMs
+        prefs?.edit()
+            ?.putString("tmFiltErr", maxErrorMs?.toString())
+            ?.putString("tmFiltDist", maxDistanceMs?.toString())
+            ?.putBoolean("tmFiltMedian", aroundMedian)
+            ?.putString("tmFiltAround", aroundMs.toString())
+            ?.apply()
+        recompute()
+        publish()
     }
 
     fun selectAskWhileAppOpen(value: Boolean) {
@@ -479,7 +512,7 @@ object Timemaster {
                 val point = recorded
                 if (point != null) {
                     val input = combined?.inputs?.firstOrNull { it.host == server.host }
-                    point.used = input?.used ?: true
+                    point.used = input?.used ?: !rejectedAll
                     point.reason = input?.reason
                     historyVersion++
                 }
@@ -548,16 +581,68 @@ object Timemaster {
                 errorNs = s.errorNs + ageNs / 20_000L,
             )
         }
-        val c = Estimator.combine(moved)
+        // the filters come first; the formula only sees what passes them
+        val (passing, failing) = applyFilters(moved)
+        rejectedAll = moved.isNotEmpty() && passing.isEmpty()
+        val c = Estimator.combine(passing)?.let { r ->
+            r.copy(
+                total = moved.size,
+                inputs = r.inputs + failing,
+                steps = r.steps.map { if (it.first == "Servers used") it.first to "${r.used} of ${moved.size}" else it } +
+                    (if (failing.isEmpty()) emptyList() else listOf("Left out by the filters" to failing.size.toString())),
+            )
+        }
         combined = c
         // the offset above is "server minus phone clock now", so this is server time minus the elapsed clock
         combinedServerMinusBootNs = c?.let { it.offsetNs + nowWallNs - nowElapsedNs }
         if (displayIntervalMs <= 0 || shown == null) publish()
     }
 
+    /** Splits the answers into those that pass the filters and those that don't (with the reason, for the dialogs). */
+    private fun applyFilters(moved: List<NtpSample>): Pair<List<NtpSample>, List<CombinedInput>> {
+        val maxError = filterMaxErrorMs
+        val maxDistance = filterMaxDistanceMs
+        if (maxError == null && maxDistance == null) return moved to emptyList()
+        val centreMs = if (filterAroundMedian) {
+            val sorted = moved.map { -it.offsetNs / 1e6 }.sorted()
+            if (sorted.isEmpty()) 0.0 else if (sorted.size % 2 == 1) sorted[sorted.size / 2] else (sorted[sorted.size / 2 - 1] + sorted[sorted.size / 2]) / 2
+        } else {
+            filterAroundMs
+        }
+        val centreName = if (filterAroundMedian) "the median of the answers" else String.format(java.util.Locale.ROOT, "%.1f ms", filterAroundMs)
+        val pass = ArrayList<NtpSample>()
+        val fail = ArrayList<CombinedInput>()
+        for (s in moved) {
+            val errorMs = s.errorNs / 1e6
+            val deltaMs = -s.offsetNs / 1e6
+            val reason = when {
+                maxError != null && errorMs > maxError ->
+                    String.format(java.util.Locale.ROOT, "its error of ± %.1f ms is above the limit of %.1f ms", errorMs, maxError)
+                maxDistance != null && abs(deltaMs - centreMs) > maxDistance ->
+                    String.format(java.util.Locale.ROOT, "its Δt is %.1f ms away from %s, the limit is %.1f ms", abs(deltaMs - centreMs), centreName, maxDistance)
+                else -> null
+            }
+            if (reason == null) {
+                pass.add(s)
+            } else {
+                fail.add(CombinedInput(s.host, s.offsetNs, s.errorNs, false, 0.0, reason))
+            }
+        }
+        return pass to fail
+    }
+
     private fun publish() {
-        val c = combined ?: return
         if (held) return // the film view is open: the numbers and the clock stay put until it closes
+        val c = combined
+        if (c == null) {
+            if (rejectedAll) {
+                // the filters left nothing: show that, not the number from before
+                shown = null
+                shownServerMinusBootNs = null
+                shownAt = SystemClock.elapsedRealtime()
+            }
+            return
+        }
         shown = c
         shownServerMinusBootNs = combinedServerMinusBootNs
         shownAt = SystemClock.elapsedRealtime()

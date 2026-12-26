@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
@@ -49,6 +51,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -83,6 +86,8 @@ class HistModel(
     val yStep: Double,
     val xStep: Double,
     val n: Int,
+    /** how many of the [n] answers the estimate used */
+    val nUsed: Int = 0,
 )
 
 object HistMath {
@@ -107,7 +112,7 @@ object HistMath {
      */
     fun build(values: DoubleArray, errors: DoubleArray, used: BooleanArray, requestedBin: Double, fitErrors: Boolean): HistModel {
         if (values.isEmpty()) {
-            return HistModel(-0.05, 0.05, 0.01, IntArray(10), DoubleArray(10), IntArray(10), DoubleArray(10), DoubleArray(0), 5.0, 1.0, 0.05, 0)
+            return HistModel(-0.05, 0.05, 0.01, IntArray(10), DoubleArray(10), IntArray(10), DoubleArray(10), DoubleArray(0), 5.0, 1.0, 0.05, 0, 0)
         }
         val minV = values.min()
         val maxV = values.max()
@@ -197,7 +202,7 @@ object HistMath {
         val yStep = NiceCounts.firstOrNull { yMax / it <= 5 } ?: NiceCounts.last()
         val yTop = max(ceil(yMax / yStep) * yStep, yStep)
         val xStep = NiceSeconds.firstOrNull { (hi - lo) / it <= 6 } ?: NiceSeconds.last()
-        return HistModel(lo, hi, bw, counts, meanErr, excluded, meanErrExcluded, curve, yTop, yStep, xStep, values.size)
+        return HistModel(lo, hi, bw, counts, meanErr, excluded, meanErrExcluded, curve, yTop, yStep, xStep, values.size, used.count { it })
     }
 }
 
@@ -423,6 +428,7 @@ internal fun ChartPanel(
     val model = remember(data, binMs, style) { HistMath.build(data.deltas, data.errors, data.used, binMs / 1000.0, style == 2) }
     // the dot that was tapped, with its answers as they were at that moment
     var tapped by remember { mutableStateOf<DotInfo?>(null) }
+    var showFilter by remember { mutableStateOf(false) }
     val names = if (scope == null) {
         Timemaster.enabledServers.joinToString("   •   ") { it.host } + "   •"
     } else {
@@ -447,19 +453,33 @@ internal fun ChartPanel(
             ScrollingLabel(names, Modifier.weight(1f))
         }
         Spacer(Modifier.height(12.dp))
-        HistogramChart(
-            model, style, onBins, onStyle,
-            onDot = { column, leftOut ->
-                val bins = model.counts.size
-                fun columnOf(v: Double) = ((v - model.lo) / model.binWidth).toInt().coerceIn(0, bins - 1)
-                val answers = data.points.filterIndexed { k, _ -> columnOf(data.deltas[k]) == column && data.used[k] == !leftOut }
-                val from = model.lo + column * model.binWidth
-                tapped = DotInfo(from, from + model.binWidth, leftOut, answers)
-            },
-            modifier = Modifier.fillMaxWidth().weight(1f),
-        )
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            HistogramChart(
+                model, style, onBins, onStyle,
+                onDot = { column, leftOut ->
+                    val bins = model.counts.size
+                    fun columnOf(v: Double) = ((v - model.lo) / model.binWidth).toInt().coerceIn(0, bins - 1)
+                    val answers = data.points.filterIndexed { k, _ -> columnOf(data.deltas[k]) == column && data.used[k] == !leftOut }
+                    val from = model.lo + column * model.binWidth
+                    tapped = DotInfo(from, from + model.binWidth, leftOut, answers)
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+            // top right: how many answers are in the diagram and how many of them the estimate used. Tap for the filters.
+            Text(
+                "${model.n} ${if (model.n == 1) "measurement" else "measurements"} · ${model.nUsed} used",
+                fontSize = 12.sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold,
+                color = if (Timemaster.filterActive) MaterialTheme.colorScheme.primary else mutedColor(),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClickLabel = "Filter the answers") { showFilter = true }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            )
+        }
     }
     tapped?.let { DotDialog(it, onDismiss = { tapped = null }) }
+    if (showFilter) FilterDialog(onDismiss = { showFilter = false })
 }
 
 /** Text that scrolls past with faded ends when it is too long, and stays still (no fade) when it fits. */
@@ -522,6 +542,65 @@ private fun ScopeRow(title: String, note: String?, selected: Boolean, onClick: (
         Column {
             Text(title, fontFamily = CalMono, fontSize = 14.sp)
             if (note != null) Text(note, fontSize = 12.sp, color = mutedColor())
+        }
+    }
+}
+
+private fun numberText(v: Double?): String =
+    if (v == null) "" else if (v == floor(v) && abs(v) < 1e12) v.toLong().toString() else v.toString()
+
+private fun parseNumber(text: String): Double? = text.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() }
+
+/**
+ * The rules that decide which answers the estimate may use. They apply at once, and run before the formula
+ * (and its majority vote). A rule with an empty box is off.
+ */
+@Composable
+internal fun FilterDialog(onDismiss: () -> Unit) {
+    var maxError by remember { mutableStateOf(numberText(Timemaster.filterMaxErrorMs)) }
+    var maxDistance by remember { mutableStateOf(numberText(Timemaster.filterMaxDistanceMs)) }
+    var around by remember { mutableStateOf(numberText(Timemaster.filterAroundMs)) }
+    var median by remember { mutableStateOf(Timemaster.filterAroundMedian) }
+    fun apply() = Timemaster.selectFilter(
+        maxError.let(::parseNumber)?.takeIf { it >= 0 },
+        maxDistance.let(::parseNumber)?.takeIf { it >= 0 },
+        median,
+        parseNumber(around) ?: 0.0,
+    )
+    InfoDialog("Filter the answers", onDismiss) {
+        Text(
+            "An answer that fails a rule is left out of the estimate and drawn hollow. Leave a box empty to switch " +
+                "its rule off. If every answer fails, the Δt shows – until one passes.",
+            fontSize = 12.sp, color = mutedColor(),
+        )
+        OutlinedTextField(
+            value = maxError,
+            onValueChange = { maxError = it; apply() },
+            label = { Text("Leave out answers with an error above (ms)") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = maxDistance,
+            onValueChange = { maxDistance = it; apply() },
+            label = { Text("Leave out answers with Δt more than … ms away") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text("…from", fontSize = 13.sp, color = mutedColor())
+        ScopeRow("a Δt of my choice", null, !median) { median = false; apply() }
+        ScopeRow("the median of the answers", "The middle one of all the servers' answers right now.", median) { median = true; apply() }
+        if (!median) {
+            OutlinedTextField(
+                value = around,
+                onValueChange = { around = it; apply() },
+                label = { Text("Δt to measure from (ms)") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
