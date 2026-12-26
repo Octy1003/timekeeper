@@ -46,7 +46,13 @@ class TmServer(val host: String, enabled: Boolean) {
 }
 
 /** One answer for the histogram: which server, Δt = phone − server in seconds, and its error in seconds. */
-class TmPoint(val host: String, val deltaSec: Double, val errorSec: Double)
+class TmPoint(val host: String, val deltaSec: Double, val errorSec: Double) {
+    /** False when the formula left this answer out of the estimate made right after it arrived. Set once. */
+    var used: Boolean = true
+}
+
+/** What the histogram draws: Δt and error of every kept answer (seconds), and whether the estimate used it. */
+class HistSnapshot(val deltas: DoubleArray, val errors: DoubleArray, val used: BooleanArray)
 
 /** What pasting a list of servers did: how many were added, and how many lines were ignored as invalid or already known. */
 class AddResult(val added: Int, val ignored: Int)
@@ -74,7 +80,19 @@ fun providerOf(host: String): String? = when {
 }
 
 /** The combined answer of all servers. Offset is server minus phone, like [NtpSample.offsetNs]. */
-data class Combined(val offsetNs: Long, val errorNs: Long, val used: Int, val total: Int)
+data class Combined(
+    val offsetNs: Long,
+    val errorNs: Long,
+    val used: Int,
+    val total: Int,
+    /** every answer the formula was given, as it saw it (all moved to the same moment), and what it did with it */
+    val inputs: List<CombinedInput> = emptyList(),
+    /** numbers from the middle of the formula, as (label, text) lines for the "How it's calculated" dialog */
+    val steps: List<Pair<String, String>> = emptyList(),
+)
+
+/** One server's answer as the formula saw it. [share] is how much of the result came from it (0 when left out). */
+class CombinedInput(val host: String, val offsetNs: Long, val errorNs: Long, val used: Boolean, val share: Double)
 
 /**
  * Asks many NTP servers one after the other and combines the answers.
@@ -290,9 +308,13 @@ object Timemaster {
     }
 
     /** Δt and error (both in seconds) of the kept answers, from one server or (null) from all of them. */
-    fun snapshot(host: String?): Pair<DoubleArray, DoubleArray> {
+    fun snapshot(host: String?): HistSnapshot {
         val chosen = points.filter { host == null || it.host == host }
-        return chosen.map { it.deltaSec }.toDoubleArray() to chosen.map { it.errorSec }.toDoubleArray()
+        return HistSnapshot(
+            chosen.map { it.deltaSec }.toDoubleArray(),
+            chosen.map { it.errorSec }.toDoubleArray(),
+            chosen.map { it.used }.toBooleanArray(),
+        )
     }
 
     val historyCount: Int get() = if (historyVersion >= 0) points.size else 0
@@ -302,10 +324,12 @@ object Timemaster {
         historyVersion++
     }
 
-    private fun record(host: String, sample: NtpSample) {
-        points.addLast(TmPoint(host, -sample.offsetNs / 1e9, sample.errorNs / 1e9))
+    private fun record(host: String, sample: NtpSample): TmPoint {
+        val point = TmPoint(host, -sample.offsetNs / 1e9, sample.errorNs / 1e9)
+        points.addLast(point)
         while (points.size > HISTORY_MAX) points.removeFirst()
         historyVersion++
+        return point
     }
 
     /** Shows the newest combined estimate right now. */
@@ -426,6 +450,7 @@ object Timemaster {
     private fun query(server: TmServer) {
         server.lastRequestAt = SystemClock.elapsedRealtime()
         scope.launch {
+            var recorded: TmPoint? = null
             try {
                 val result = withContext(Dispatchers.IO) {
                     NtpClient.query(server.host, nowElapsedMs = { SystemClock.elapsedRealtime() })
@@ -442,9 +467,15 @@ object Timemaster {
                     server.sample = result
                     server.problem = null
                     lastResult = result
-                    record(server.host, result)
+                    recorded = record(server.host, result)
                 }
                 recompute()
+                // was this answer part of the estimate made right after it arrived? (the histogram draws the others hollow)
+                val point = recorded
+                if (point != null) {
+                    point.used = combined?.inputs?.firstOrNull { it.host == server.host }?.used ?: true
+                    historyVersion++
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: NtpException) {
@@ -538,6 +569,20 @@ object Timemaster {
  * because their errors aren't independent.
  */
 object Estimator {
+    /**
+     * The "How it's calculated" dialog prints this, so when the formula changes, change the text with it.
+     * The numbers in the dialog come from [Combined.inputs] and [Combined.steps], which [combine] fills in.
+     */
+    const val DESCRIPTION =
+        "1. Every answer is moved to this moment, because the servers were asked at different times, and made a " +
+            "little less certain for the time that has passed.\n" +
+            "2. Servers whose error range doesn't contain the middle of the place where most ranges overlap are left out. " +
+            "This needs 3 or more servers.\n" +
+            "3. The rest are averaged. A server with a smaller error counts for more (weight = 1 / error²).\n" +
+            "4. The error shown is the larger of two numbers: how sure the average is on paper, and how much the " +
+            "servers that were kept disagree with each other (half the gap between the highest and the lowest). " +
+            "At least 1 ms."
+
     fun combine(samples: List<NtpSample>): Combined? {
         if (samples.isEmpty()) return null
         val total = samples.size
@@ -555,7 +600,17 @@ object Estimator {
         val formal = sqrt(1.0 / sumW)
         val spread = (kept.maxOf { it.offsetNs } - kept.minOf { it.offsetNs }) / 2e9
         val error = max(max(formal, spread), 0.001)
-        return Combined((offset * 1e9).toLong(), (error * 1e9).toLong(), kept.size, total)
+        val inputs = samples.map { s ->
+            val isKept = kept.any { it === s }
+            val e = max(s.errorNs, 500_000L) / 1e9
+            CombinedInput(s.host, s.offsetNs, s.errorNs, isKept, if (isKept) (1.0 / (e * e)) / sumW else 0.0)
+        }
+        val steps = listOf(
+            "Servers used" to "${kept.size} of $total",
+            "Sure on paper" to String.format(java.util.Locale.ROOT, "%.3f ms", formal * 1000),
+            "Servers disagree by" to String.format(java.util.Locale.ROOT, "%.3f ms", spread * 1000),
+        )
+        return Combined((offset * 1e9).toLong(), (error * 1e9).toLong(), kept.size, total, inputs, steps)
     }
 
     /** The servers whose error interval contains the middle of the place where most intervals overlap. */

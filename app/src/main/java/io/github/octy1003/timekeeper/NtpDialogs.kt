@@ -103,3 +103,37 @@ internal fun DetailsDialog(sample: NtpSample?, onDismiss: () -> Unit) {
         Body("T1 and T4 come from your phone's clock, T2 and T3 from the server's.")
     }
 }
+
+/** How the final number of the Timemaster came out of the single answers. The recipe text lives with the formula, in [Estimator]. */
+@Composable
+internal fun CalculationDialog(combined: Combined?, onDismiss: () -> Unit) {
+    InfoDialog("How it's calculated", onDismiss) {
+        if (combined == null) {
+            Body("Nothing to calculate yet. Δt appears after the first answers from the servers.")
+            return@InfoDialog
+        }
+        val deltaMs = Math.floorDiv(-combined.offsetNs + 500_000L, 1_000_000L)
+        Body("Δt = t_phone − t_NTP. Plus means your phone is ahead of the servers.")
+        Fact("Δt", String.format(Locale.ROOT, "%+d ms", deltaMs))
+        Fact("Error", "± ${ms3(combined.errorNs)}")
+        Spacer(Modifier.height(4.dp))
+        Text("The recipe", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        Body(Estimator.DESCRIPTION)
+        Spacer(Modifier.height(4.dp))
+        Text("The servers", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        combined.inputs.forEach { input ->
+            val verdict = if (input.used) {
+                "used, ${String.format(Locale.ROOT, "%.0f", input.share * 100)} % of the result"
+            } else {
+                "left out: it doesn't agree with most of the others"
+            }
+            Fact(input.host, signedMs(-input.offsetNs), "± ${ms3(input.errorNs)} · $verdict")
+        }
+        Body("Δt and error of each server are shown moved to the moment the number was made.")
+        if (combined.steps.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            Text("The numbers in between", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            combined.steps.forEach { (label, value) -> Fact(label, value) }
+        }
+    }
+}

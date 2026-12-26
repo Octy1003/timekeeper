@@ -66,6 +66,10 @@ class HistModel(
     val counts: IntArray,
     /** the average error of the answers in each column, in seconds */
     val meanErr: DoubleArray,
+    /** how many answers in each column the estimate left out (drawn hollow); [counts] holds the ones it used */
+    val excluded: IntArray,
+    /** the average error of those left-out answers, in seconds */
+    val meanErrExcluded: DoubleArray,
     /** the same data as a smooth curve, in "answers per column", sampled evenly from lo to hi */
     val curve: DoubleArray,
     val yTop: Double,
@@ -90,11 +94,13 @@ object HistMath {
     /**
      * [values] are Δt in seconds. [requestedBin] is the chosen column width in seconds, or 0 to let it
      * fit the data. A width that would need more than 80 columns is replaced by one that fits.
-     * With [fitErrors] the x axis is widened (by whole columns) until every error bar fits.
+     * With [fitErrors] the x axis is widened (by whole columns) until every error bar of the answers the estimate
+     * used fits. The dots of the left-out answers always fit, their error bars may reach past the edge.
+     * [used] says for every answer whether the estimate used it.
      */
-    fun build(values: DoubleArray, errors: DoubleArray, requestedBin: Double, fitErrors: Boolean): HistModel {
+    fun build(values: DoubleArray, errors: DoubleArray, used: BooleanArray, requestedBin: Double, fitErrors: Boolean): HistModel {
         if (values.isEmpty()) {
-            return HistModel(-0.05, 0.05, 0.01, IntArray(10), DoubleArray(10), DoubleArray(0), 5.0, 1.0, 0.05, 0)
+            return HistModel(-0.05, 0.05, 0.01, IntArray(10), DoubleArray(10), IntArray(10), DoubleArray(10), DoubleArray(0), 5.0, 1.0, 0.05, 0)
         }
         val minV = values.min()
         val maxV = values.max()
@@ -121,13 +127,21 @@ object HistMath {
             bins += 2
         }
         var counts = IntArray(bins)
+        var excluded = IntArray(bins)
         val errorSum = DoubleArray(bins)
+        val errorSumEx = DoubleArray(bins)
         for (i in values.indices) {
             val bin = ((values[i] - lo) / bw).toInt().coerceIn(0, bins - 1)
-            counts[bin]++
-            errorSum[bin] += errors[i]
+            if (used[i]) {
+                counts[bin]++
+                errorSum[bin] += errors[i]
+            } else {
+                excluded[bin]++
+                errorSumEx[bin] += errors[i]
+            }
         }
         var meanErr = DoubleArray(bins) { if (counts[it] > 0) errorSum[it] / counts[it] else 0.0 }
+        var meanErrExcluded = DoubleArray(bins) { if (excluded[it] > 0) errorSumEx[it] / excluded[it] else 0.0 }
         if (fitErrors) {
             // every error bar is centered on its column and reaches meanErr to both sides
             var needLo = lo
@@ -143,11 +157,17 @@ object HistMath {
             if (before > 0 || after > 0) {
                 val oldCounts = counts
                 val oldErr = meanErr
+                val oldExcluded = excluded
+                val oldErrEx = meanErrExcluded
                 counts = IntArray(bins + before + after)
                 meanErr = DoubleArray(bins + before + after)
+                excluded = IntArray(bins + before + after)
+                meanErrExcluded = DoubleArray(bins + before + after)
                 for (i in 0 until bins) {
                     counts[i + before] = oldCounts[i]
                     meanErr[i + before] = oldErr[i]
+                    excluded[i + before] = oldExcluded[i]
+                    meanErrExcluded[i + before] = oldErrEx[i]
                 }
                 lo -= before * bw
                 hi += after * bw
@@ -166,11 +186,11 @@ object HistMath {
             }
             curve[j] = sum * norm
         }
-        val yMax = max(counts.max().toDouble(), curve.max()) * 1.15
+        val yMax = max(max(counts.max(), excluded.max()).toDouble(), curve.max()) * 1.15
         val yStep = NiceCounts.firstOrNull { yMax / it <= 5 } ?: NiceCounts.last()
         val yTop = max(ceil(yMax / yStep) * yStep, yStep)
         val xStep = NiceSeconds.firstOrNull { (hi - lo) / it <= 6 } ?: NiceSeconds.last()
-        return HistModel(lo, hi, bw, counts, meanErr, curve, yTop, yStep, xStep, values.size)
+        return HistModel(lo, hi, bw, counts, meanErr, excluded, meanErrExcluded, curve, yTop, yStep, xStep, values.size)
     }
 }
 
@@ -274,23 +294,34 @@ internal fun HistogramChart(model: HistModel, style: Int, onBins: () -> Unit, on
                 // with error bars, each dot has a pill behind it, as long as the average error of the answers in its column (± both ways)
                 if (style == 2) clipRect(left = left, top = 0f, right = right + 12.dp.toPx(), bottom = size.height) {
                     for (i in model.counts.indices) {
-                        if (model.counts[i] == 0) continue
-                        val center = model.lo + (i + 0.5) * model.binWidth
-                        val cx = xOf(center)
-                        val half = max(xOf(center + model.meanErr[i]) - cx, dotRadius)
-                        val y = yOf(model.counts[i].toDouble())
-                        drawRoundRect(
-                            ink.copy(alpha = 0.1f),
-                            topLeft = Offset(cx - half, y - dotRadius),
-                            size = Size(half * 2, dotRadius * 2),
-                            cornerRadius = CornerRadius(dotRadius, dotRadius),
-                        )
+                        // answers the estimate used get the darker pill, left-out ones a fainter one (it may be cut off at the edge)
+                        for (leftOut in 0..1) {
+                            val n = if (leftOut == 0) model.counts[i] else model.excluded[i]
+                            if (n == 0) continue
+                            val err = if (leftOut == 0) model.meanErr[i] else model.meanErrExcluded[i]
+                            val center = model.lo + (i + 0.5) * model.binWidth
+                            val cx = xOf(center)
+                            val half = max(xOf(center + err) - cx, dotRadius)
+                            val y = yOf(n.toDouble())
+                            drawRoundRect(
+                                ink.copy(alpha = if (leftOut == 0) 0.1f else 0.05f),
+                                topLeft = Offset(cx - half, y - dotRadius),
+                                size = Size(half * 2, dotRadius * 2),
+                                cornerRadius = CornerRadius(dotRadius, dotRadius),
+                            )
+                        }
                     }
                 }
                 for (i in model.counts.indices) {
-                    if (model.counts[i] == 0) continue
                     val center = model.lo + (i + 0.5) * model.binWidth
-                    drawCircle(ink, radius = dotRadius, center = Offset(xOf(center), yOf(model.counts[i].toDouble())))
+                    // left out of the estimate: only an outline (a little bigger when a filled dot sits at the same spot)
+                    if (model.excluded[i] > 0) {
+                        val ringRadius = if (model.excluded[i] == model.counts[i]) dotRadius + 2.dp.toPx() else dotRadius - 1.dp.toPx()
+                        drawCircle(ink, radius = ringRadius, center = Offset(xOf(center), yOf(model.excluded[i].toDouble())), style = Stroke(2.dp.toPx()))
+                    }
+                    if (model.counts[i] > 0) {
+                        drawCircle(ink, radius = dotRadius, center = Offset(xOf(center), yOf(model.counts[i].toDouble())))
+                    }
                 }
             }
         }
@@ -340,7 +371,7 @@ internal fun ChartPanel(
     val data = remember(version, scope) { Timemaster.snapshot(scope) }
     val binMs = Timemaster.histBinMs
     val style = Timemaster.histStyle
-    val model = remember(data, binMs, style) { HistMath.build(data.first, data.second, binMs / 1000.0, style == 2) }
+    val model = remember(data, binMs, style) { HistMath.build(data.deltas, data.errors, data.used, binMs / 1000.0, style == 2) }
     val names = if (scope == null) {
         Timemaster.enabledServers.joinToString("   •   ") { it.host } + "   •"
     } else {

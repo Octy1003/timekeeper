@@ -100,6 +100,9 @@ fun TimemasterScreen(modifier: Modifier = Modifier) {
     var showStyle by remember { mutableStateOf(false) }
     // the answer shown in "How this was measured", frozen at the moment of the tap
     var details by remember { mutableStateOf<NtpSample?>(null) }
+    // the combined number shown in "How it's calculated", frozen at the moment of the tap
+    var calcOpen by remember { mutableStateOf(false) }
+    var calcData by remember { mutableStateOf<Combined?>(null) }
     // which server's answers the histogram shows; null means all of them
     var scopeHost by rememberSaveable { mutableStateOf<String?>(null) }
     // a server that is no longer in the list can't be the scope
@@ -117,6 +120,10 @@ fun TimemasterScreen(modifier: Modifier = Modifier) {
             onZones = { showZones = true },
             onFilm = { showFilm = true },
             onDetails = { details = Timemaster.lastResult },
+            onCalc = {
+                calcData = Timemaster.shown
+                calcOpen = true
+            },
         )
     }
     val chart: @Composable (Modifier) -> Unit = { m ->
@@ -163,6 +170,7 @@ fun TimemasterScreen(modifier: Modifier = Modifier) {
     }
 
     details?.let { DetailsDialog(it, onDismiss = { details = null }) }
+    if (calcOpen) CalculationDialog(calcData, onDismiss = { calcOpen = false })
     if (showEditor) ServerEditorDialog(onDismiss = { showEditor = false })
     if (showRate) RateDialog(onDismiss = { showRate = false })
     if (showDisplay) DisplayDialog(onDismiss = { showDisplay = false })
@@ -200,6 +208,7 @@ private fun MainBlock(
     onZones: () -> Unit,
     onFilm: () -> Unit,
     onDetails: () -> Unit,
+    onCalc: () -> Unit,
 ) {
     val density = LocalDensity.current
     val rowHeight = with(density) { (CalDims.Second * 1.3f).toDp() }
@@ -249,8 +258,8 @@ private fun MainBlock(
                 Column(Modifier.align(Alignment.CenterEnd), horizontalAlignment = Alignment.End) {
                     val (deltaWhole, deltaFrac) = deltaPartsNs(shown?.offsetNs)
                     val (errorWhole, errorFrac) = errorPartsNs(shown?.errorNs)
-                    SecondText(deltaWhole + deltaFrac, MaterialTheme.colorScheme.onSurface, rowHeight, Alignment.CenterEnd)
-                    SecondText(errorWhole + errorFrac, mutedColor(), rowHeight, Alignment.CenterEnd)
+                    SecondText(deltaWhole + deltaFrac, MaterialTheme.colorScheme.onSurface, rowHeight, Alignment.CenterEnd, onClick = onCalc)
+                    SecondText(errorWhole + errorFrac, mutedColor(), rowHeight, Alignment.CenterEnd, onClick = onCalc)
                 }
             }
         }
