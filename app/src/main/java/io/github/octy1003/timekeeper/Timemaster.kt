@@ -143,6 +143,8 @@ object Timemaster {
     private var appVisible = false
     private var held = false
     private var holdToken = 0
+    /** the server asked last: a reopened tab goes on with the next one, so the top of the list isn't asked more often */
+    private var lastRequestedHost: String? = null
     private var prefs: SharedPreferences? = null
 
     val enabledServers: List<TmServer> get() = servers.filter { it.enabled }
@@ -187,6 +189,8 @@ object Timemaster {
                 val parts = line.split('|')
                 if (HostPattern.matches(parts[0])) servers.add(TmServer(parts[0], parts.getOrNull(1) != "0"))
             }
+            // saved text but not one usable line: damaged, so start from the default list instead of an empty one
+            if (servers.isEmpty() && saved.isNotBlank()) DefaultHosts.forEach { servers.add(TmServer(it, true)) }
         }
     }
 
@@ -359,7 +363,6 @@ object Timemaster {
     }
 
     private suspend fun requestLoop() {
-        var lastHost: String? = null
         var lastTickAt = 0L
         while (true) {
             val list = askable
@@ -377,7 +380,7 @@ object Timemaster {
             }
             // strictly the next server in the list; one that still has to rest (15 s rule, back-off) is skipped
             val all = servers.toList()
-            val from = all.indexOfFirst { it.host == lastHost }
+            val from = all.indexOfFirst { it.host == lastRequestedHost }
             var pick: TmServer? = null
             for (k in 1..all.size) {
                 val candidate = all[(from + k).mod(all.size)]
@@ -391,7 +394,7 @@ object Timemaster {
                 withTimeoutOrNull((soonest - now).coerceAtLeast(50L)) { wake.receive() }
                 continue
             }
-            lastHost = pick.host
+            lastRequestedHost = pick.host
             lastTickAt = now
             activeHost = pick.host
             query(pick)

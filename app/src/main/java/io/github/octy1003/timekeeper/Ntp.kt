@@ -82,7 +82,7 @@ object NtpClient {
             val leap = (response[0].toInt() shr 6) and 3
             val mode = response[0].toInt() and 7
             val stratum = response[1].toInt() and 0xFF
-            if (mode != 4 && mode != 5) throw NtpException("not a server answer")
+            if (mode != 4) throw NtpException("not a server answer")
             if (stratum == 0) {
                 val code = String(response, 12, 4, Charsets.US_ASCII).trimEnd('\u0000', ' ')
                 throw NtpException("asked us to back off ($code)", kiss = code)

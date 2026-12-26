@@ -176,7 +176,8 @@ object Calibrator {
 
     /** Time between automatic measurements: the chosen interval, doubled after each failure (max 4 doublings). */
     private fun spacingMs(): Long {
-        val base = intervalSec * 1000L
+        // with no answer yet (opened offline, say) the first retries are quick, not twice a long interval
+        val base = if (sample == null) MIN_GAP_MS else intervalSec * 1000L
         return (base shl failures.coerceAtMost(4)).coerceIn(MIN_GAP_MS, maxOf(base, MAX_BACKOFF_MS))
     }
 
