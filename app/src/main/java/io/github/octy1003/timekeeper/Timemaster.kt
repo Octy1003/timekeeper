@@ -486,6 +486,7 @@ object Timemaster {
 
     private fun publish() {
         val c = combined ?: return
+        if (held) return // the film view is open: the numbers and the clock stay put until it closes
         shown = c
         shownServerMinusBootNs = combinedServerMinusBootNs
         shownAt = SystemClock.elapsedRealtime()

@@ -36,6 +36,8 @@ object Calibrator {
     private const val NEVER = Long.MAX_VALUE
     private const val DEFAULT_SERVER = "ptbtime1.ptb.de"
     private const val DEFAULT_INTERVAL_SEC = 64
+    /** how many of the latest answers of the current server are kept to pick the best one from */
+    private const val KEEP_ANSWERS = 8
 
     private val BaseIntervalChoicesSec = listOf(30, 64, 300, 900, 3600)
     /** The 15 s option only shows up when it has been switched on in the settings. */
@@ -70,6 +72,7 @@ object Calibrator {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val lastRequestAt = HashMap<String, Long>() // host -> elapsedRealtime of our last request
+    private val recent = ArrayList<NtpSample>() // the latest answers of the current server, newest last
     private var job: Job? = null
     private var failures = 0
     private var paused = false
@@ -114,6 +117,7 @@ object Calibrator {
                 delay(1500)
                 if (token == holdToken) {
                     held = false
+                    applyBest() // an answer that came in while the film view was open
                     wake.trySend(Unit)
                 }
             }
@@ -144,6 +148,7 @@ object Calibrator {
         if (host == server) return
         server = host
         sample = null
+        recent.clear()
         problem = null
         paused = false
         failures = 0
@@ -215,6 +220,19 @@ object Calibrator {
         }
     }
 
+    /**
+     * Sets the clocks from the most trustworthy of the latest answers, not simply the newest: one answer that came
+     * over a bad connection (a long delay, so a big error) must not move every clock. An older answer is held
+     * against its age: its error plus what the phone's clock may drift since (50 ppm = 1 ns per 20 000 ns).
+     */
+    private fun applyBest() {
+        val nowNs = SystemClock.elapsedRealtimeNanos()
+        val best = recent.minByOrNull { it.errorNs + (nowNs - it.t1ElapsedNs).coerceAtLeast(0L) / 20_000L } ?: return
+        sample = best
+        // every clock in the app now shows server time
+        TimeSource.setServerMinusBootNs(best.serverMinusBootNs)
+    }
+
     private suspend fun measure(host: String) {
         measuring = true
         queued = false
@@ -226,10 +244,11 @@ object Calibrator {
             }
             failures = 0
             if (host == server) {
-                sample = result
+                recent.add(result)
+                while (recent.size > KEEP_ANSWERS) recent.removeAt(0)
                 problem = null
-                // every clock in the app now shows server time
-                TimeSource.setServerMinusBootNs(result.serverMinusBootNs)
+                // While the film view is open the clocks stay as they are: the answer waits in the list.
+                if (!held) applyBest()
             }
         } catch (e: CancellationException) {
             throw e
