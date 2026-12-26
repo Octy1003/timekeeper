@@ -151,8 +151,18 @@ object Timemaster {
     /** ms between two requests, as long as the list stays the same */
     val stepMs: Long get() = (perServerSec * 1000L / askable.size.coerceAtLeast(1)).coerceAtLeast(250L)
 
-    /** The offset the Timemaster clock applies to the phone's time, in ms. */
-    val shownOffsetMs: Long get() = shown?.let { Math.floorDiv(it.offsetNs + 500_000L, 1_000_000L) } ?: 0L
+    /** Server time (unix ns) minus elapsedRealtimeNanos() for the answer being shown; null until something is shown. */
+    @Volatile private var shownServerMinusBootNs: Long? = null
+    private var combinedServerMinusBootNs: Long? = null
+
+    /**
+     * The Timemaster clock in ms: the combined server time, worked out from the phone's elapsed-time clock like
+     * [TimeSource] does. Before the first answer it is the phone's own clock.
+     */
+    fun nowMillis(): Long {
+        val base = shownServerMinusBootNs ?: return System.currentTimeMillis()
+        return Math.floorDiv(base + SystemClock.elapsedRealtimeNanos(), 1_000_000L)
+    }
 
     fun init(context: Context) {
         if (prefs != null) return
@@ -449,19 +459,35 @@ object Timemaster {
 
     private fun recompute() {
         val now = SystemClock.elapsedRealtime()
+        val nowElapsedNs = SystemClock.elapsedRealtimeNanos()
+        val nowWallNs = TimeSource.phoneWallNs()
         // answers older than this don't count any more
         val maxAge = max(90_000L, perServerSec * 3000L)
         val fresh = servers
             .filter { it.enabled && !it.blocked }
             .mapNotNull { it.sample }
             .filter { now - it.measuredAtElapsedMs <= maxAge }
-        combined = Estimator.combine(fresh)
+        // The answers were taken at different moments. Each one is moved to this moment through the phone's
+        // elapsed-time clock (so a wall-clock step in between doesn't matter) and made less certain by what the
+        // phone's clock may drift meanwhile (50 ppm = 1 ns per 20 000 ns). The formula then sees them as simultaneous.
+        val moved = fresh.map { s ->
+            val ageNs = (nowElapsedNs - s.t1ElapsedNs).coerceAtLeast(0L)
+            s.copy(
+                offsetNs = s.serverMinusBootNs + nowElapsedNs - nowWallNs,
+                errorNs = s.errorNs + ageNs / 20_000L,
+            )
+        }
+        val c = Estimator.combine(moved)
+        combined = c
+        // the offset above is "server minus phone clock now", so this is server time minus the elapsed clock
+        combinedServerMinusBootNs = c?.let { it.offsetNs + nowWallNs - nowElapsedNs }
         if (displayIntervalMs <= 0 || shown == null) publish()
     }
 
     private fun publish() {
         val c = combined ?: return
         shown = c
+        shownServerMinusBootNs = combinedServerMinusBootNs
         shownAt = SystemClock.elapsedRealtime()
     }
 }

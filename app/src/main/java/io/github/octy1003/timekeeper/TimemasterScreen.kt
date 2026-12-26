@@ -103,7 +103,7 @@ fun TimemasterScreen(modifier: Modifier = Modifier) {
     val scope = scopeHost?.takeIf { host -> Timemaster.servers.any { it.host == host } }
 
     val shown = Timemaster.shown
-    val clockNow: () -> Long = { System.currentTimeMillis() + Timemaster.shownOffsetMs }
+    val clockNow: () -> Long = { Timemaster.nowMillis() }
 
     val main: @Composable () -> Unit = {
         MainBlock(

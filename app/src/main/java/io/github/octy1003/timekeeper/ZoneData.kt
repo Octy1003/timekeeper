@@ -1,5 +1,6 @@
 package io.github.octy1003.timekeeper
 
+import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.LaunchedEffect
@@ -14,12 +15,31 @@ import kotlin.math.abs
 
 /**
  * The one place the app asks "what time is it?".
- * Calibrate will later set offsetMs = (server time - device time),
- * and every clock in the app gets the corrected time for free.
+ * Calibrate sets [serverMinusBootNs] after each measurement, and every clock in the app gets the server's time.
+ *
+ * The time is worked out from the phone's elapsed-time clock, which only counts forward, and not from its wall
+ * clock. So when Android steps the wall clock, the app's clocks don't jump. Until the first answer arrives the
+ * phone's wall clock is used.
  */
 object TimeSource {
-    @Volatile var offsetMs: Long = 0L
-    fun nowMillis(): Long = System.currentTimeMillis() + offsetMs
+    /** Server time (unix ns) minus elapsedRealtimeNanos(). A boxed Long, so it is replaced in one piece. */
+    @Volatile private var serverMinusBootNs: Long? = null
+
+    fun setServerMinusBootNs(value: Long) {
+        serverMinusBootNs = value
+    }
+
+    /** The phone's wall clock in ns, taken as the middle of the millisecond it was read in (it only gives whole ms). */
+    fun phoneWallNs(): Long = System.currentTimeMillis() * 1_000_000L + 500_000L
+
+    /** Server time in ns at the moment [elapsedNs] on the elapsedRealtimeNanos() clock. */
+    fun nanosAtElapsed(elapsedNs: Long): Long {
+        val base = serverMinusBootNs ?: return System.currentTimeMillis() * 1_000_000L + (elapsedNs - SystemClock.elapsedRealtimeNanos())
+        return base + elapsedNs
+    }
+
+    fun nowNanos(): Long = nanosAtElapsed(SystemClock.elapsedRealtimeNanos())
+    fun nowMillis(): Long = Math.floorDiv(nowNanos(), 1_000_000L)
     fun now(): Instant = Instant.ofEpochMilli(nowMillis())
 }
 

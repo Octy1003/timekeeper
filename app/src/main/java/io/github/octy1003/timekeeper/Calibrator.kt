@@ -229,7 +229,7 @@ object Calibrator {
                 sample = result
                 problem = null
                 // every clock in the app now shows server time
-                TimeSource.offsetMs = Math.floorDiv(result.offsetNs + 500_000L, 1_000_000L)
+                TimeSource.setServerMinusBootNs(result.serverMinusBootNs)
             }
         } catch (e: CancellationException) {
             throw e

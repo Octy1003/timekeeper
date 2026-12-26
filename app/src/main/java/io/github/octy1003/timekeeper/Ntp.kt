@@ -1,5 +1,6 @@
 package io.github.octy1003.timekeeper
 
+import android.os.SystemClock
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -28,7 +29,16 @@ data class NtpSample(
     val precisionNs: Long,
     /** SystemClock.elapsedRealtime() when the answer arrived */
     val measuredAtElapsedMs: Long,
-)
+    /** SystemClock.elapsedRealtimeNanos() at the moment t1 was taken */
+    val t1ElapsedNs: Long,
+) {
+    /**
+     * Server time (unix ns) minus the phone's elapsed-time clock. Add elapsedRealtimeNanos() to get the server's time
+     * at any moment. Unlike the offset it doesn't depend on the phone's wall clock, so a clock step (automatic time,
+     * a carrier update, a manual change) after the measurement can't spoil it.
+     */
+    val serverMinusBootNs: Long get() = t1Ns + offsetNs - t1ElapsedNs
+}
 
 /** [kiss] is set when the server answered with a "Kiss-o'-Death" code such as RATE or DENY. */
 class NtpException(message: String, val kiss: String? = null) : Exception(message)
@@ -50,7 +60,9 @@ object NtpClient {
             request[0] = 0x23 // leap 0, version 4, mode 3 (client)
 
             val wallMs = System.currentTimeMillis()
-            val t1Ns = wallMs * 1_000_000L
+            // the clock only gives whole milliseconds, rounded down: the real time was 0.5 ms later on average
+            val t1Ns = wallMs * 1_000_000L + 500_000L
+            val t1ElapsedNs = SystemClock.elapsedRealtimeNanos()
             val sentNano = System.nanoTime()
             writeTimestamp(request, 40, wallMs)
             socket.send(DatagramPacket(request, PACKET_SIZE))
@@ -99,7 +111,7 @@ object NtpClient {
                 host, offsetNs, delayNs, errorNs, stratum,
                 t1Ns, t2Ns, t3Ns, t4Ns,
                 refId, rootDelayNs, rootDispersionNs, precisionNs,
-                arrivedElapsedMs,
+                arrivedElapsedMs, t1ElapsedNs,
             )
         }
     }
