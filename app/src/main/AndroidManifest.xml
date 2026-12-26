@@ -12,6 +12,7 @@
         android:theme="@style/Theme.Timekeeper">
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:exported="true" />
 
         <!-- The launcher entries. Only one is enabled at a time: Appearance > App icon switches them. -->

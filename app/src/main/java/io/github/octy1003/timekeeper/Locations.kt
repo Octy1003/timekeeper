@@ -109,7 +109,8 @@ fun AddLocationDialog(onDismiss: () -> Unit) {
                 )
                 OutlinedTextField(
                     value = name,
-                    onValueChange = { name = it.take(24) },
+                    // tab and line break separate the saved fields, so they can't be part of a name
+                    onValueChange = { name = it.map { c -> if (c == '\t' || c == '\n' || c == '\r') ' ' else c }.joinToString("").take(24) },
                     label = { Text("Name (optional)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),

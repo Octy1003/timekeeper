@@ -165,9 +165,10 @@ private fun clockScheme(primary0: Color, text0: Color, pure: Boolean, light: Boo
         light -> if (pure) Color.White else Color(0xFFF1F1F1)
         else -> if (pure) Color.Black else Color(0xFF171717)
     }
-    // on a light background the colors are darkened just enough to stay readable
-    val primary = if (light) ensureContrast(primary0, bg, 3f, Color.Black) else primary0
-    val text = if (light) ensureContrast(text0, bg, 4.5f, Color.Black) else text0
+    // the colors are moved just enough (darker on light, lighter on dark) to stay readable on the background
+    val toward = if (light) Color.Black else Color.White
+    val primary = ensureContrast(primary0, bg, 3f, toward)
+    val text = ensureContrast(text0, bg, 4.5f, toward)
     val onPrimary = readableOn(primary)
     val container = lerp(bg, primary, 0.12f)
     val muted = lerp(bg, text, 0.75f)
