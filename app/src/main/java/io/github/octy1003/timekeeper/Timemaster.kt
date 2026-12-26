@@ -291,7 +291,10 @@ object Timemaster {
     }
 
     /** Shows the newest combined estimate right now. */
-    fun publishNow() = publish()
+    fun publishNow() {
+        recompute()
+        publish()
+    }
 
     // ---- the server list --------------------------------------------------------------------------
 
@@ -460,7 +463,11 @@ object Timemaster {
                 continue
             }
             val woke = withTimeoutOrNull(every.toLong()) { displayWake.receive() } != null
-            if (!woke) publish()
+            if (!woke) {
+                // moved to this moment first, so a step of the phone's clock shows up even between two requests
+                recompute()
+                publish()
+            }
         }
     }
 

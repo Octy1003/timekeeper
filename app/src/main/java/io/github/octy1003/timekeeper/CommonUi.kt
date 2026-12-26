@@ -411,12 +411,38 @@ internal fun ageText(ms: Long): String {
     }
 }
 
+/**
+ * Δt split in two for the big and small digits. Under 10 s: +S.mmm. From 10 s on, milliseconds would only be
+ * noise, so it reads +12.3 s, and from 1000 s on whole seconds: +3661 s.
+ */
 internal fun deltaPartsNs(offsetNs: Long?): Pair<String, String> {
     if (offsetNs == null) return "+–" to ".–––"
     val ms = Math.floorDiv(-offsetNs + 500_000L, 1_000_000L)
     val sign = if (ms < 0) "-" else "+"
     val a = abs(ms)
-    return "$sign${a / 1000}" to String.format(Locale.ROOT, ".%03d", a % 1000)
+    return when {
+        a >= 1_000_000L -> "$sign${(a + 500L) / 1000L}" to " s"
+        a >= 10_000L -> {
+            val tenths = (a + 50L) / 100L
+            "$sign${tenths / 10}" to ".${tenths % 10} s"
+        }
+        else -> "$sign${a / 1000}" to String.format(Locale.ROOT, ".%03d", a % 1000)
+    }
+}
+
+/**
+ * The offset of [s] as it is now. A sample's offset is relative to the phone's wall clock at the moment it was taken,
+ * so when that clock is stepped afterwards (automatic time switching on, a manual change) the true difference changes
+ * by the size of the step. The step is read from how far the wall clock has moved away from the elapsed-time clock
+ * since the sample, which a step moves and nothing else does. Differences below 50 ms (plus 100 ppm of the sample's
+ * age) are not steps: the wall clock only has whole milliseconds, and the number must not flicker.
+ */
+internal fun liveOffsetNs(s: NtpSample?): Long? {
+    if (s == null) return null
+    val elapsedNs = SystemClock.elapsedRealtimeNanos()
+    val stepNs = (TimeSource.phoneWallNs() - elapsedNs) - (s.t1Ns - s.t1ElapsedNs)
+    val tolerance = 50_000_000L + (elapsedNs - s.t1ElapsedNs).coerceAtLeast(0L) / 10_000L
+    return if (abs(stepNs) > tolerance) s.offsetNs - stepNs else s.offsetNs
 }
 
 internal fun errorPartsNs(errorNs: Long?): Pair<String, String> {

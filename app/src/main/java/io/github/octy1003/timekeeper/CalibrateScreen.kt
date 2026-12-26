@@ -154,10 +154,7 @@ fun CalibrateScreen(modifier: Modifier = Modifier) {
                         }
                         Stopwatch(Modifier.align(Alignment.Center))
                         Column(Modifier.align(Alignment.CenterEnd).clip(RoundedCornerShape(12.dp)).clickable { showDetails = true }, horizontalAlignment = Alignment.End) {
-                            val (deltaWhole, deltaFrac) = deltaParts(sample)
-                            val (errorWhole, errorFrac) = errorParts(sample)
-                            SecondText(deltaWhole + deltaFrac, MaterialTheme.colorScheme.onSurface, rowHeight, Alignment.CenterEnd)
-                            SecondText(errorWhole + errorFrac, mutedColor(), rowHeight, Alignment.CenterEnd)
+                            OffsetRows(sample, rowHeight)
                         }
                     }
                 }
@@ -526,7 +523,17 @@ private fun intervalLabel(sec: Int): String = when (sec) {
     else -> "$sec s"
 }
 
-/** Positive means the phone is AHEAD of the server (the opposite sign of the NTP offset). Split at the point. */
-private fun deltaParts(s: NtpSample?): Pair<String, String> = deltaPartsNs(s?.offsetNs)
-
-private fun errorParts(s: NtpSample?): Pair<String, String> = errorPartsNs(s?.errorNs)
+/**
+ * Δt (positive means the phone is AHEAD of the server) above the error. Δt is looked at again every second, so it
+ * follows a step of the phone's clock (automatic time switched on or off, a manual change) at once instead of
+ * keeping the old difference until the next measurement.
+ */
+@Composable
+private fun OffsetRows(sample: NtpSample?, rowHeight: Dp) {
+    val tick by rememberNow()
+    val offsetNs = remember(tick, sample) { liveOffsetNs(sample) }
+    val (deltaWhole, deltaFrac) = deltaPartsNs(offsetNs)
+    val (errorWhole, errorFrac) = errorPartsNs(sample?.errorNs)
+    SecondText(deltaWhole + deltaFrac, MaterialTheme.colorScheme.onSurface, rowHeight, Alignment.CenterEnd)
+    SecondText(errorWhole + errorFrac, mutedColor(), rowHeight, Alignment.CenterEnd)
+}
