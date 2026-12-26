@@ -145,9 +145,11 @@ internal class SmoothHand {
             // the nearest whole-turn shift that keeps the hand where it is
             val x = last - fresh
             offset = x - Math.round(x)
-            // only a small difference is smoothed away (an event a little early or late). A big one, like a
-            // measurement started half-way round, simply sends the hand back to the start.
-            if (abs(offset) > 0.2f) offset = 0f
+            // Only a small difference is smoothed away. A hand a little behind (an event a little early) glides on
+            // to 12. A hand that is already ahead of the new lap (a tap soon after the last event) would stand still
+            // until the new lap catches up, so it goes straight back to the start, like any big difference does
+            // (a measurement started half-way round).
+            if (offset > 0.02f || offset < -0.2f) offset = 0f
             last = fresh + offset
             eventAt = now
         }
