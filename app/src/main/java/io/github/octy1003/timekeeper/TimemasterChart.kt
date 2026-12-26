@@ -7,6 +7,7 @@ import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -569,10 +571,29 @@ internal fun FilterDialog(onDismiss: () -> Unit) {
     )
     InfoDialog("Filter the answers", onDismiss) {
         Text(
-            "An answer that fails a rule is left out of the estimate and drawn hollow. Leave a box empty to switch " +
-                "its rule off. If every answer fails, the Δt shows – until one passes.",
+            "An answer that fails a rule is left out of the estimate and drawn hollow. All the dots follow the rules " +
+                "you set here, old ones too. Leave a box empty to switch its rule off. If every answer fails, the Δt " +
+                "shows – until one passes.",
             fontSize = 12.sp, color = mutedColor(),
         )
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .toggleable(value = Timemaster.useMajority, role = Role.Switch) { Timemaster.selectMajority(it) }
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Majority vote", fontSize = 14.sp, fontFamily = CalMono)
+                Text(
+                    "Leave out the servers that disagree with most of the others. Needs 3 or more answers. Runs after the rules below.",
+                    fontSize = 12.sp, color = mutedColor(),
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(checked = Timemaster.useMajority, onCheckedChange = null)
+        }
         OutlinedTextField(
             value = maxError,
             onValueChange = { maxError = it; apply() },

@@ -53,6 +53,11 @@ class TmPoint(val host: String, val deltaSec: Double, val errorSec: Double) {
     var reason: String? = null
     /** when it arrived: the time, in ms since 1970 */
     val atMs: Long = TimeSource.nowMillis()
+    /**
+     * All the answers as the formula saw them when this one arrived (moved to that moment). With them, whether this
+     * answer counts can be worked out again whenever the rules change, so the old dots follow the filters too.
+     */
+    var seen: List<NtpSample> = emptyList()
 }
 
 /** What the histogram draws: Δt and error of every kept answer (seconds), and whether the estimate used it. */
@@ -143,7 +148,12 @@ object Timemaster {
         private set
     var filterAroundMs by mutableStateOf(0.0)
         private set
-    val filterActive: Boolean get() = filterMaxErrorMs != null || filterMaxDistanceMs != null
+    /** the majority vote of the formula: leave out the servers that disagree with most of the others */
+    var useMajority by mutableStateOf(true)
+        private set
+    val filterActive: Boolean get() = filterMaxErrorMs != null || filterMaxDistanceMs != null || !useMajority
+    /** the answers of the last [recompute], as the formula saw them */
+    private var lastMoved: List<NtpSample> = emptyList()
     /** every answer was filtered out, so there is nothing to show (and the old number would be misleading) */
     private var rejectedAll = false
     /** how often the displayed Δt updates, in ms. 0 means after every request. */
@@ -228,6 +238,7 @@ object Timemaster {
         filterMaxDistanceMs = p.getString("tmFiltDist", null)?.toDoubleOrNull()
         filterAroundMedian = p.getBoolean("tmFiltMedian", false)
         filterAroundMs = p.getString("tmFiltAround", null)?.toDoubleOrNull() ?: 0.0
+        useMajority = p.getBoolean("tmMajority", true)
         displayIntervalMs = p.getInt("tmDisplayMs", 5000).coerceAtLeast(0)
         histBinMs = p.getInt("tmBinMs", 0).coerceAtLeast(0)
         histStyle = if (p.contains("tmHistStyle")) p.getInt("tmHistStyle", 0).coerceIn(0, 2)
@@ -313,6 +324,31 @@ object Timemaster {
             ?.apply()
         recompute()
         publish()
+        reevaluateHistory()
+    }
+
+    fun selectMajority(value: Boolean) {
+        useMajority = value
+        prefs?.edit()?.putBoolean("tmMajority", value)?.apply()
+        recompute()
+        publish()
+        reevaluateHistory()
+    }
+
+    /** Works out again for one answer whether the estimate that followed it would have used it, with today's rules. */
+    private fun evaluate(point: TmPoint) {
+        if (point.seen.isEmpty()) return
+        val (passing, failing) = applyFilters(point.seen)
+        val inputs = Estimator.combine(passing, useMajority)?.inputs.orEmpty() + failing
+        val mine = inputs.firstOrNull { it.host == point.host }
+        point.used = mine?.used ?: true
+        point.reason = mine?.reason
+    }
+
+    /** The rules changed: every answer in the histogram is judged again, so the dots show what the rules do now. */
+    private fun reevaluateHistory() {
+        for (p in points) evaluate(p)
+        historyVersion++
     }
 
     fun selectAskWhileAppOpen(value: Boolean) {
@@ -511,9 +547,8 @@ object Timemaster {
                 // was this answer part of the estimate made right after it arrived? (the histogram draws the others hollow)
                 val point = recorded
                 if (point != null) {
-                    val input = combined?.inputs?.firstOrNull { it.host == server.host }
-                    point.used = input?.used ?: !rejectedAll
-                    point.reason = input?.reason
+                    point.seen = lastMoved
+                    evaluate(point)
                     historyVersion++
                 }
             } catch (e: CancellationException) {
@@ -582,9 +617,10 @@ object Timemaster {
             )
         }
         // the filters come first; the formula only sees what passes them
+        lastMoved = moved
         val (passing, failing) = applyFilters(moved)
         rejectedAll = moved.isNotEmpty() && passing.isEmpty()
-        val c = Estimator.combine(passing)?.let { r ->
+        val c = Estimator.combine(passing, useMajority)?.let { r ->
             r.copy(
                 total = moved.size,
                 inputs = r.inputs + failing,
@@ -675,10 +711,10 @@ object Estimator {
             "servers that were kept disagree with each other (half the gap between the highest and the lowest). " +
             "At least 1 ms."
 
-    fun combine(samples: List<NtpSample>): Combined? {
+    fun combine(samples: List<NtpSample>, useMajority: Boolean = true): Combined? {
         if (samples.isEmpty()) return null
         val total = samples.size
-        val kept = if (total >= 3) majority(samples) else samples
+        val kept = if (total >= 3 && useMajority) majority(samples) else samples
 
         var sumW = 0.0
         var sumWO = 0.0
