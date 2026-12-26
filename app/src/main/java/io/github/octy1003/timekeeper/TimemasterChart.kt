@@ -611,8 +611,8 @@ internal fun FilterDialog(onDismiss: () -> Unit) {
             modifier = Modifier.fillMaxWidth(),
         )
         Text("…from", fontSize = 13.sp, color = mutedColor())
-        ScopeRow("a Δt of my choice", null, !median) { median = false; apply() }
         ScopeRow("the median of the answers", "The middle one of all the servers' answers right now.", median) { median = true; apply() }
+        ScopeRow("a Δt of my choice", null, !median) { median = false; apply() }
         if (!median) {
             OutlinedTextField(
                 value = around,
@@ -621,6 +621,25 @@ internal fun FilterDialog(onDismiss: () -> Unit) {
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        // deleting can't be undone, so the first tap only asks
+        var sure by remember { mutableStateOf(false) }
+        val count = Timemaster.historyCount
+        TextButton(
+            onClick = {
+                if (sure) {
+                    Timemaster.clearHistory()
+                    sure = false
+                } else {
+                    sure = true
+                }
+            },
+            enabled = count > 0,
+        ) {
+            Text(
+                if (sure) "Tap again to delete $count measurements" else "Delete measurements",
+                color = if (sure) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
             )
         }
     }
