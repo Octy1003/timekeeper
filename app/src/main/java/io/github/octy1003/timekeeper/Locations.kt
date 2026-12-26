@@ -75,7 +75,7 @@ object LocationStore {
 }
 
 /** A finger moving over the map in the add-place dialog moves the dot this much of the way: slowly, to place it precisely. */
-private const val DOT_DRAG_SPEED = 0.25
+private const val DOT_DRAG_SPEED = 0.1
 
 private fun coordinate(text: String, limit: Double): Double? =
     text.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it >= -limit && it <= limit }
@@ -85,6 +85,9 @@ private fun coordinate(text: String, limit: Double): Double? =
 fun AddLocationDialog(onDismiss: () -> Unit) {
     var name by remember { mutableStateOf("") }
     var latText by remember { mutableStateOf("") }
+    // the dot's exact place while it is being dragged; the fields only show it rounded to 0.01, which would swallow
+    // the smallest finger movements at this speed. Ignored as soon as the fields say something else (typed or tapped).
+    var dragged by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var lonText by remember { mutableStateOf("") }
     val lat = coordinate(latText, 90.0)
     val lon = coordinate(lonText, 180.0)
@@ -113,11 +116,17 @@ fun AddLocationDialog(onDismiss: () -> Unit) {
                     // so the finger can stay away from the spot. Without a dot the map doesn't take swipes, so the dialog scrolls.
                     onDrag = if (!valid) null else { dLat, dLon ->
                         // read from the fields now, not from what the last recomposition saw, so quick events don't get lost
-                        val curLat = coordinate(latText, 90.0)
-                        val curLon = coordinate(lonText, 180.0)
-                        if (curLat != null && curLon != null) {
-                            latText = String.format(Locale.ROOT, "%.2f", (curLat + dLat * DOT_DRAG_SPEED).coerceIn(-90.0, 90.0))
-                            lonText = String.format(Locale.ROOT, "%.2f", (curLon + dLon * DOT_DRAG_SPEED).coerceIn(-180.0, 180.0))
+                        val typedLat = coordinate(latText, 90.0)
+                        val typedLon = coordinate(lonText, 180.0)
+                        if (typedLat != null && typedLon != null) {
+                            val exact = dragged?.takeIf {
+                                String.format(Locale.ROOT, "%.2f", it.first) == latText && String.format(Locale.ROOT, "%.2f", it.second) == lonText
+                            }
+                            val newLat = ((exact?.first ?: typedLat) + dLat * DOT_DRAG_SPEED).coerceIn(-90.0, 90.0)
+                            val newLon = ((exact?.second ?: typedLon) + dLon * DOT_DRAG_SPEED).coerceIn(-180.0, 180.0)
+                            dragged = newLat to newLon
+                            latText = String.format(Locale.ROOT, "%.2f", newLat)
+                            lonText = String.format(Locale.ROOT, "%.2f", newLon)
                         }
                     },
                 )

@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.font.FontWeight
@@ -74,10 +76,20 @@ internal fun DetailsDialog(sample: NtpSample?, onDismiss: () -> Unit) {
             Body("No measurement yet. Δt appears after the first answer from the server.")
             return@InfoDialog
         }
-        val deltaMs = Math.floorDiv(-sample.offsetNs + 500_000L, 1_000_000L)
+        // Δt as it is now: a step of the phone's clock since the measurement is taken into account, once a second
+        val tick by rememberNow()
+        val offsetNow = remember(tick, sample) { liveOffsetNs(sample) ?: sample.offsetNs }
+        val deltaMs = Math.floorDiv(-offsetNow + 500_000L, 1_000_000L)
+        val stepNs = sample.offsetNs - offsetNow
         Text(sample.host, fontFamily = CalMono, fontWeight = FontWeight.Bold, fontSize = 14.sp)
         Body("Δt = t_phone − t_NTP. Plus means your phone is ahead of the server. Your phone shows t_NTP + Δt.")
         Fact("Δt", String.format(Locale.ROOT, "%+d ms", deltaMs))
+        if (stepNs != 0L) {
+            Fact(
+                "Phone clock stepped", String.format(Locale.ROOT, "%+d ms", Math.floorDiv(stepNs + 500_000L, 1_000_000L)),
+                "The phone's clock was set since this measurement, so Δt above is the measured one plus this step. Δt = −θ below is the value from the measurement itself.",
+            )
+        }
         Fact("Error", "± ${ms3(sample.errorNs)}", "Half the round trip, plus half the server's root delay and its root dispersion.")
         Spacer(Modifier.height(4.dp))
         Text("The four timestamps (UTC)", fontWeight = FontWeight.Bold, fontSize = 14.sp)
