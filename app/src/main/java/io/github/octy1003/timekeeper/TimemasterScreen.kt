@@ -696,10 +696,29 @@ private fun RateDialog(onDismiss: () -> Unit) {
                 Text("Nothing is asked. Press and hold the stopwatch to switch this.", fontSize = 12.sp, color = mutedColor())
             }
         }
+        Spacer(Modifier.height(8.dp))
+        Text("Ask while…", fontSize = 13.sp, color = mutedColor())
+        listOf(false to "only this tab is open", true to "the app is open (any tab)").forEach { (wholeApp, label) ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .selectable(selected = wholeApp == Timemaster.askWhileAppOpen, role = Role.RadioButton) { Timemaster.selectAskWhileAppOpen(wholeApp) }
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = wholeApp == Timemaster.askWhileAppOpen,
+                    onClick = null,
+                    colors = RadioButtonDefaults.colors(unselectedColor = mutedColor()),
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(label, fontFamily = CalMono, fontSize = 14.sp)
+            }
+        }
         val perRequest = if (n == 0) "–" else String.format(Locale.ROOT, "%.1f s", Timemaster.perServerSec / n.toDouble())
         Text(
             "Every server is asked at this rate, so with $n servers a request goes out every $perRequest. " +
-                "Never faster than every 15 s per server. Only asks while this tab is open.",
+                "Never faster than every 15 s per server. Nothing is asked while the app is closed or in the background.",
             fontSize = 12.sp,
             color = mutedColor(),
         )

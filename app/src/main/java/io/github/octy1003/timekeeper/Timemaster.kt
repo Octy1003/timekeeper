@@ -79,7 +79,7 @@ data class Combined(val offsetNs: Long, val errorNs: Long, val used: Int, val to
 /**
  * Asks many NTP servers one after the other and combines the answers.
  *
- * - Only runs while the Timemaster tab is open and the app is on screen.
+ * - Only runs while the app is on screen, and by default only while the Timemaster tab is open ([askWhileAppOpen]).
  * - [perServerSec] is how often each single server is asked (never below 15 s). With N servers a request
  *   goes out every perServerSec / N seconds, so every server still sees the same polite rate.
  * - Doesn't touch [TimeSource]: Calibrate keeps its own server, Timemaster is experimental for now.
@@ -106,6 +106,9 @@ object Timemaster {
         private set
     /** "stopped": nothing is asked, the screen keeps showing what it has */
     var requestsPaused by mutableStateOf(false)
+        private set
+    /** false: ask only while the Timemaster tab is open. true: ask while the app is on screen, whichever tab. */
+    var askWhileAppOpen by mutableStateOf(false)
         private set
     /** how often the displayed Δt updates, in ms. 0 means after every request. */
     var displayIntervalMs by mutableIntStateOf(5000)
@@ -184,6 +187,7 @@ object Timemaster {
         prefs = p
         perServerSec = p.getInt("tmPerServerSec", 30).coerceAtLeast(15)
         requestsPaused = p.getBoolean("tmPaused", false)
+        askWhileAppOpen = p.getBoolean("tmAskWholeApp", false)
         displayIntervalMs = p.getInt("tmDisplayMs", 5000).coerceAtLeast(0)
         histBinMs = p.getInt("tmBinMs", 0).coerceAtLeast(0)
         histStyle = if (p.contains("tmHistStyle")) p.getInt("tmHistStyle", 0).coerceIn(0, 2)
@@ -215,7 +219,7 @@ object Timemaster {
     }
 
     private fun reconcile() {
-        if (screenOpen && appVisible) {
+        if (appVisible && (screenOpen || askWhileAppOpen)) {
             if (job?.isActive != true) {
                 job = scope.launch {
                     coroutineScope {
@@ -254,6 +258,12 @@ object Timemaster {
         perServerSec = sec.coerceAtLeast(15)
         prefs?.edit()?.putInt("tmPerServerSec", perServerSec)?.apply()
         wake.trySend(Unit)
+    }
+
+    fun selectAskWhileAppOpen(value: Boolean) {
+        askWhileAppOpen = value
+        prefs?.edit()?.putBoolean("tmAskWholeApp", value)?.apply()
+        reconcile()
     }
 
     fun selectRequestsPaused(value: Boolean) {
