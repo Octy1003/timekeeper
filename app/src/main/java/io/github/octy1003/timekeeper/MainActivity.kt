@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -44,6 +45,7 @@ class MainActivity : ComponentActivity() {
         AppIcon.init(applicationContext)
         Calibrator.init(applicationContext)
         Timemaster.init(applicationContext)
+        DriftStore.init(applicationContext)
         setContent { ClockTheme { App() } }
     }
 
@@ -67,6 +69,7 @@ private val Tabs = listOf(
     Tab("Timezones", Icons.Filled.Public),
     Tab("Calibrate", Icons.Filled.Speed),
     Tab("Timemaster", Icons.Filled.Dns),
+    Tab("Drift", Icons.Filled.Timeline),
     Tab("About", Icons.Filled.Info),
 )
 
@@ -123,6 +126,7 @@ private fun Screen(selected: Int, modifier: Modifier) {
         0 -> TimezonesScreen(modifier)
         1 -> CalibrateScreen(modifier)
         2 -> TimemasterScreen(modifier)
+        3 -> DriftScreen(modifier)
         else -> AboutScreen(modifier)
     }
 }

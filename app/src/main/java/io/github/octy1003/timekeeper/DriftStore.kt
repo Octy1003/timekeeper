@@ -1,0 +1,356 @@
+package io.github.octy1003.timekeeper
+
+import android.content.Context
+import androidx.compose.runtime.mutableStateListOf
+import java.io.File
+import java.time.DateTimeException
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.sqrt
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Where a Δt came from. For the phone, Calibrate and Timemaster fill the numbers in; for others it only labels them. */
+enum class DriftSource(val key: String, val label: String) {
+    Calibrate("calibrate", "Calibrate"),
+    Timemaster("timemaster", "Timemaster"),
+    Manual("manual", "Manual");
+
+    companion object {
+        fun fromKey(key: String?): DriftSource = values().firstOrNull { it.key == key } ?: Manual
+    }
+}
+
+/** A clock being watched: the phone itself, a wall clock, a wristwatch… [icon] is a key of [DriftIcons]. */
+data class DriftDevice(
+    val id: Long,
+    val name: String,
+    val icon: String,
+    val notes: String,
+    val builtIn: Boolean = false,
+)
+
+/**
+ * One reading of a clock. [deltaMs] is the clock minus the true time: positive means the clock is AHEAD.
+ * [calibrated]: the clock was set right before this reading, so it starts a new stretch of drift.
+ */
+data class DriftEntry(
+    val id: Long,
+    val deviceId: Long,
+    val atMs: Long,
+    val deltaMs: Double,
+    val errorMs: Double?,
+    val source: DriftSource,
+    val calibrated: Boolean,
+    val notes: String,
+)
+
+/** The devices and their readings, kept in a file of the app (drift.json) and rewritten at every change. */
+object DriftStore {
+    const val PhoneId = 1L
+
+    val devices = mutableStateListOf<DriftDevice>()
+    val entries = mutableStateListOf<DriftEntry>()
+
+    private var file: File? = null
+    private var nextId = 1L
+
+    fun init(context: Context) {
+        if (file != null) return
+        val f = File(context.applicationContext.filesDir, "drift.json")
+        file = f
+        if (f.exists()) {
+            try {
+                load(f.readText())
+            } catch (e: Exception) {
+                // never throw the data away: keep the file as it was and start empty
+                f.renameTo(File(f.parentFile, "drift.broken.json"))
+                devices.clear()
+                entries.clear()
+            }
+        }
+        if (devices.none { it.id == PhoneId }) {
+            devices.add(0, DriftDevice(PhoneId, "This phone", "phone", "", builtIn = true))
+            nextId = max(nextId, PhoneId + 1)
+            save()
+        }
+    }
+
+    private fun load(text: String) {
+        val root = JSONObject(text)
+        devices.clear()
+        entries.clear()
+        val ds = root.optJSONArray("devices") ?: JSONArray()
+        for (i in 0 until ds.length()) {
+            val o = ds.getJSONObject(i)
+            devices.add(
+                DriftDevice(
+                    o.getLong("id"), o.optString("name", "?"), o.optString("icon", "watch"),
+                    o.optString("notes", ""), o.optBoolean("builtIn", false),
+                ),
+            )
+        }
+        val es = root.optJSONArray("entries") ?: JSONArray()
+        for (i in 0 until es.length()) {
+            val o = es.getJSONObject(i)
+            entries.add(
+                DriftEntry(
+                    o.getLong("id"), o.getLong("device"), o.getLong("at"), o.getDouble("delta"),
+                    if (o.isNull("err")) null else o.getDouble("err"),
+                    DriftSource.fromKey(o.optString("src", "manual")),
+                    o.optBoolean("cal", false), o.optString("notes", ""),
+                ),
+            )
+        }
+        // the next id must be above every id in use
+        var next = max(root.optLong("next", 1L), 1L)
+        for (d in devices) next = max(next, d.id + 1)
+        for (e in entries) next = max(next, e.id + 1)
+        nextId = next
+    }
+
+    private fun save() {
+        val f = file ?: return
+        val root = JSONObject()
+        root.put("v", 1)
+        root.put("next", nextId)
+        val ds = JSONArray()
+        for (d in devices) {
+            ds.put(
+                JSONObject()
+                    .put("id", d.id).put("name", d.name).put("icon", d.icon)
+                    .put("notes", d.notes).put("builtIn", d.builtIn),
+            )
+        }
+        root.put("devices", ds)
+        val es = JSONArray()
+        for (e in entries) {
+            es.put(
+                JSONObject()
+                    .put("id", e.id).put("device", e.deviceId).put("at", e.atMs).put("delta", e.deltaMs)
+                    .put("err", e.errorMs ?: JSONObject.NULL)
+                    .put("src", e.source.key).put("cal", e.calibrated).put("notes", e.notes),
+            )
+        }
+        root.put("entries", es)
+        try {
+            val tmp = File(f.parentFile, "drift.json.tmp")
+            tmp.writeText(root.toString())
+            if (!tmp.renameTo(f)) {
+                f.delete()
+                tmp.renameTo(f)
+            }
+        } catch (e: Exception) {
+            // nothing sensible to do here; the numbers stay on screen and the next change tries again
+        }
+    }
+
+    fun addDevice(name: String, icon: String, notes: String): Long {
+        val id = nextId++
+        devices.add(DriftDevice(id, name, icon, notes))
+        save()
+        return id
+    }
+
+    fun updateDevice(device: DriftDevice) {
+        val i = devices.indexOfFirst { it.id == device.id }
+        if (i < 0) return
+        devices[i] = device
+        save()
+    }
+
+    /** Removes a device with all its readings. The phone itself stays. */
+    fun removeDevice(id: Long) {
+        if (id == PhoneId) return
+        devices.removeAll { it.id == id }
+        entries.removeAll { it.deviceId == id }
+        save()
+    }
+
+    /** Adds the reading, or replaces the one with the same id. An [DriftEntry.id] of 0 means a new one. */
+    fun saveEntry(entry: DriftEntry) {
+        if (entry.id == 0L) {
+            entries.add(entry.copy(id = nextId++))
+        } else {
+            val i = entries.indexOfFirst { it.id == entry.id }
+            if (i >= 0) entries[i] = entry else entries.add(entry)
+        }
+        save()
+    }
+
+    fun removeEntry(id: Long) {
+        entries.removeAll { it.id == id }
+        save()
+    }
+
+    /** The readings of one device, oldest first. */
+    fun entriesOf(deviceId: Long): List<DriftEntry> = entries.filter { it.deviceId == deviceId }.sortedBy { it.atMs }
+}
+
+/** A straight line through the readings between two calibrations. */
+class DriftFit(
+    val fromMs: Long,
+    val toMs: Long,
+    /** Δt of the line at [fromMs] */
+    val offsetMs: Double,
+    val slopeMsPerDay: Double,
+    val slopeErrorMsPerDay: Double?,
+    val count: Int,
+) {
+    fun deltaAt(ms: Long): Double = offsetMs + slopeMsPerDay * (ms - fromMs) / DriftMath.MS_PER_DAY
+}
+
+object DriftMath {
+    const val MS_PER_DAY = 86_400_000.0
+
+    /** [sorted] is oldest first. A new stretch starts at every reading that was taken right after setting the clock. */
+    fun segments(sorted: List<DriftEntry>): List<List<DriftEntry>> {
+        val out = ArrayList<MutableList<DriftEntry>>()
+        for (e in sorted) {
+            if (out.isEmpty() || e.calibrated) out.add(ArrayList())
+            out[out.size - 1].add(e)
+        }
+        return out
+    }
+
+    /**
+     * Least-squares line through one stretch. Each point counts with 1/error² when all of them have an error,
+     * and equally otherwise. The slope's error comes from the errors, widened if the points scatter more than they say.
+     */
+    fun fit(seg: List<DriftEntry>): DriftFit? {
+        if (seg.size < 2) return null
+        val t0 = seg[0].atMs
+        if (seg[seg.size - 1].atMs == t0) return null
+        val weighted = seg.all { it.errorMs != null }
+        fun weight(e: DriftEntry): Double {
+            if (!weighted) return 1.0
+            val sigma = max(e.errorMs ?: 1.0, 0.01)
+            return 1.0 / (sigma * sigma)
+        }
+        var s = 0.0
+        var sx = 0.0
+        var sy = 0.0
+        var sxx = 0.0
+        var sxy = 0.0
+        for (e in seg) {
+            val x = (e.atMs - t0) / MS_PER_DAY
+            val w = weight(e)
+            s += w
+            sx += w * x
+            sy += w * e.deltaMs
+            sxx += w * x * x
+            sxy += w * x * e.deltaMs
+        }
+        val det = s * sxx - sx * sx
+        if (!(det > 0.0)) return null
+        val slope = (s * sxy - sx * sy) / det
+        val offset = (sxx * sy - sx * sxy) / det
+        var slopeSigma: Double? = null
+        if (seg.size > 2) {
+            var chi2 = 0.0
+            for (e in seg) {
+                val x = (e.atMs - t0) / MS_PER_DAY
+                val r = e.deltaMs - (offset + slope * x)
+                chi2 += weight(e) * r * r
+            }
+            val dof = seg.size - 2
+            val scale = if (weighted) max(1.0, chi2 / dof) else chi2 / dof
+            slopeSigma = sqrt(scale * s / det)
+        } else if (weighted) {
+            slopeSigma = sqrt(s / det)
+        }
+        return DriftFit(t0, seg[seg.size - 1].atMs, offset, slope, slopeSigma, seg.size)
+    }
+
+    /** The fit of the latest stretch that has one: that is the clock's drift as it is now. */
+    fun latestFit(sorted: List<DriftEntry>): DriftFit? = segments(sorted).mapNotNull { fit(it) }.lastOrNull()
+}
+
+// ---- text ---------------------------------------------------------------------------------------------
+
+/** "+0.141 ms", or in seconds from 10 s on. */
+fun driftDeltaText(ms: Double): String =
+    if (abs(ms) < 10_000.0) String.format(Locale.ROOT, "%+.3f ms", ms) else String.format(Locale.ROOT, "%+.1f s", ms / 1000.0)
+
+/** "0.022 ms" (the caller puts the ± in front). */
+fun driftErrorText(ms: Double): String =
+    if (ms < 10_000.0) String.format(Locale.ROOT, "%.3f ms", ms) else String.format(Locale.ROOT, "%.1f s", ms / 1000.0)
+
+/** "+0.9 s/day"; milliseconds a day when it is small; "–" when there is no line yet. */
+fun driftRateText(fit: DriftFit?): String {
+    if (fit == null) return "– s/day"
+    val ms = fit.slopeMsPerDay
+    val s = ms / 1000.0
+    return when {
+        abs(s) >= 10.0 -> String.format(Locale.ROOT, "%+.0f s/day", s)
+        abs(s) >= 0.095 -> String.format(Locale.ROOT, "%+.1f s/day", s)
+        abs(ms) >= 10.0 -> String.format(Locale.ROOT, "%+.0f ms/day", ms)
+        else -> String.format(Locale.ROOT, "%+.1f ms/day", ms)
+    }
+}
+
+/** "+0.9 ± 0.1 s/day" with the error of the slope, when it is known. */
+fun driftRateDetailText(fit: DriftFit): String {
+    val err = fit.slopeErrorMsPerDay ?: return driftRateText(fit)
+    val ms = fit.slopeMsPerDay
+    return if (abs(ms) >= 95.0 || err >= 95.0) {
+        String.format(Locale.ROOT, "%+.2f ± %.2f s/day", ms / 1000.0, err / 1000.0)
+    } else {
+        String.format(Locale.ROOT, "%+.1f ± %.1f ms/day", ms, err)
+    }
+}
+
+fun driftAgoText(atMs: Long): String {
+    val s = (System.currentTimeMillis() - atMs).coerceAtLeast(0L) / 1000L
+    fun plural(n: Long, unit: String) = "$n $unit${if (n == 1L) "" else "s"} ago"
+    return when {
+        s < 60L -> "just now"
+        s < 3_600L -> plural(s / 60L, "minute")
+        s < 86_400L -> plural(s / 3_600L, "hour")
+        else -> plural(s / 86_400L, "day")
+    }
+}
+
+private fun formatLocal(ms: Long, pattern: String): String =
+    DateTimeFormatter.ofPattern(pattern, Locale.ROOT).withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(ms))
+
+/** "2026.12.26. 16:33", in the phone's time zone. */
+fun driftDateText(ms: Long): String = formatLocal(ms, "yyyy.MM.dd. HH:mm")
+
+/** The same with seconds, for the editor, so a reading is not rounded just by opening it. */
+fun driftDateFullText(ms: Long): String = formatLocal(ms, "yyyy.MM.dd. HH:mm:ss")
+
+private val DateRegex = Regex("""(\d{4})\.\s*(\d{1,2})\.\s*(\d{1,2})\.?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?""")
+
+/** Reads "2026.12.26. 16:33" or "2026.12.26. 16:33:07" (phone's time zone). null if it doesn't look like that. */
+fun parseDriftDate(text: String): Long? {
+    val m = DateRegex.matchEntire(text.trim()) ?: return null
+    val g = m.groupValues
+    return try {
+        LocalDateTime.of(
+            g[1].toInt(), g[2].toInt(), g[3].toInt(), g[4].toInt(), g[5].toInt(),
+            if (g[6].isEmpty()) 0 else g[6].toInt(),
+        ).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+    } catch (e: DateTimeException) {
+        null
+    }
+}
+
+/** "12.5", "12,5 ms" or "1.2 s" → milliseconds. Plain numbers are milliseconds. */
+fun parseDriftMs(text: String): Double? {
+    val t = text.trim().replace(',', '.').replace(" ", "")
+    if (t.isEmpty()) return null
+    val (number, factor) = when {
+        t.endsWith("ms", ignoreCase = true) -> t.dropLast(2) to 1.0
+        t.endsWith("s", ignoreCase = true) -> t.dropLast(1) to 1000.0
+        else -> t to 1.0
+    }
+    val v = number.toDoubleOrNull() ?: return null
+    val ms = v * factor
+    return if (ms.isFinite()) ms else null
+}
