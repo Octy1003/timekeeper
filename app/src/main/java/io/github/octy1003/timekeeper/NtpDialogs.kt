@@ -67,6 +67,14 @@ private fun signedMs(ns: Long): String {
     return String.format(Locale.ROOT, "%+.3f ms", ms)
 }
 
+/** A difference of clocks as text: in ms, and in seconds from 10 s on. [ns] is "phone minus server", like Δt. */
+private fun deltaText(ns: Long): String {
+    val ms = Math.floorDiv(ns + 500_000L, 1_000_000L)
+    if (kotlin.math.abs(ms) < 10_000L) return String.format(Locale.ROOT, "%+d ms", ms)
+    val (whole, frac) = deltaPartsNs(-ns)
+    return whole + frac
+}
+
 private fun ms3(ns: Long): String = String.format(Locale.ROOT, "%.3f ms", ns / 1_000_000.0)
 
 @Composable
@@ -79,15 +87,16 @@ internal fun DetailsDialog(sample: NtpSample?, onDismiss: () -> Unit) {
         // Δt as it is now: a step of the phone's clock since the measurement is taken into account, once a second
         val tick by rememberNow()
         val offsetNow = remember(tick, sample) { liveOffsetNs(sample) ?: sample.offsetNs }
-        val deltaMs = Math.floorDiv(-offsetNow + 500_000L, 1_000_000L)
+        val deltaMs = Math.floorDiv(-sample.offsetNs + 500_000L, 1_000_000L)
         val stepNs = sample.offsetNs - offsetNow
         Text(sample.host, fontFamily = CalMono, fontWeight = FontWeight.Bold, fontSize = 14.sp)
         Body("Δt = t_phone − t_NTP. Plus means your phone is ahead of the server. Your phone shows t_NTP + Δt.")
         Fact("Δt", String.format(Locale.ROOT, "%+d ms", deltaMs))
         if (stepNs != 0L) {
+            // Δt above is what was measured. The phone's clock was set afterwards, which moves the true Δt by the same amount.
             Fact(
-                "Phone clock stepped", String.format(Locale.ROOT, "%+d ms", Math.floorDiv(stepNs + 500_000L, 1_000_000L)),
-                "The phone's clock was set since this measurement, so Δt above is the measured one plus this step. Δt = −θ below is the value from the measurement itself.",
+                "Phone clock stepped by about", deltaText(stepNs),
+                "The phone's clock was set after this measurement. The number on the main screen follows it: Δt now is ${deltaText(-offsetNow)}. It is fixed for good by the next measurement.",
             )
         }
         Fact("Error", "± ${ms3(sample.errorNs)}", "Half the round trip, plus half the server's root delay and its root dispersion.")
