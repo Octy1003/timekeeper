@@ -74,6 +74,9 @@ object LocationStore {
     }
 }
 
+/** A finger moving over the map in the add-place dialog moves the dot this much of the way: slowly, to place it precisely. */
+private const val DOT_DRAG_SPEED = 0.25
+
 private fun coordinate(text: String, limit: Double): Double? =
     text.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it >= -limit && it <= limit }
 
@@ -105,6 +108,17 @@ fun AddLocationDialog(onDismiss: () -> Unit) {
                     onTap = { tapLat, tapLon ->
                         latText = String.format(Locale.ROOT, "%.2f", tapLat)
                         lonText = String.format(Locale.ROOT, "%.2f", tapLon)
+                    },
+                    // Once there is a dot, a swipe anywhere on the map nudges it at a fraction of the finger's speed,
+                    // so the finger can stay away from the spot. Without a dot the map doesn't take swipes, so the dialog scrolls.
+                    onDrag = if (!valid) null else { dLat, dLon ->
+                        // read from the fields now, not from what the last recomposition saw, so quick events don't get lost
+                        val curLat = coordinate(latText, 90.0)
+                        val curLon = coordinate(lonText, 180.0)
+                        if (curLat != null && curLon != null) {
+                            latText = String.format(Locale.ROOT, "%.2f", (curLat + dLat * DOT_DRAG_SPEED).coerceIn(-90.0, 90.0))
+                            lonText = String.format(Locale.ROOT, "%.2f", (curLon + dLon * DOT_DRAG_SPEED).coerceIn(-180.0, 180.0))
+                        }
                     },
                 )
                 OutlinedTextField(

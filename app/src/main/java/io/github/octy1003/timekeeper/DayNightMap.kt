@@ -3,6 +3,7 @@ package io.github.octy1003.timekeeper
 import android.content.Context
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,6 +14,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
@@ -83,7 +86,15 @@ fun DayNightMap(
     corner: Dp = 24.dp,
     /** When set, tapping the map reports (latitude, longitude). */
     onTap: ((Double, Double) -> Unit)? = null,
+    /**
+     * When set, dragging a finger over the map reports how far it went as degrees (latitude, longitude). The map
+     * only passes the movement on; the caller decides what it does with it (the add-place dialog moves its dot slowly).
+     */
+    onDrag: ((Double, Double) -> Unit)? = null,
 ) {
+    // read when the finger moves, so a drag isn't restarted every time the caller recomposes
+    val dragTarget by rememberUpdatedState(onDrag)
+    val canDrag = onDrag != null
     val context = LocalContext.current
     val land = remember { loadLand(context) }
     // the shadow crawls (15 degrees an hour), so it is recomputed every 20 seconds
@@ -109,6 +120,17 @@ fun DayNightMap(
                         onTap(
                             (90.0 - p.y / size.height * 180.0).coerceIn(-90.0, 90.0),
                             (p.x / size.width * 360.0 - 180.0).coerceIn(-180.0, 180.0),
+                        )
+                    }
+                },
+            )
+            .then(
+                if (!canDrag) Modifier else Modifier.pointerInput(Unit) {
+                    detectDragGestures { change, amount ->
+                        change.consume()
+                        dragTarget?.invoke(
+                            -amount.y.toDouble() / size.height * 180.0,
+                            amount.x.toDouble() / size.width * 360.0,
                         )
                     }
                 },
