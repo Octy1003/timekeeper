@@ -71,7 +71,15 @@ class HistModel(
 )
 
 object HistMath {
-    private val NiceSeconds = doubleArrayOf(0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0)
+    // The list goes far beyond what a healthy phone needs. A clock that is a day or years off (or a server that
+    // sends a garbage date) would otherwise need millions of columns and axis labels.
+    private val NiceSeconds = doubleArrayOf(
+        0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0,
+        200.0, 500.0, 1e3, 2e3, 5e3, 1e4, 2e4, 5e4, 1e5, 2e5, 5e5, 1e6, 2e6, 5e6, 1e7, 2e7, 5e7,
+        1e8, 2e8, 5e8, 1e9, 2e9, 5e9, 1e10,
+    )
+    /** how many columns the error bars may add to each side of the axis */
+    private const val MaxWiden = 40
     private val NiceCounts = doubleArrayOf(1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0)
     private const val CurvePoints = 160
 
@@ -126,8 +134,8 @@ object HistMath {
                 needLo = minOf(needLo, center - meanErr[i])
                 needHi = max(needHi, center + meanErr[i])
             }
-            val before = ceil((lo - needLo) / bw - 1e-9).toInt().coerceAtLeast(0)
-            val after = ceil((needHi - hi) / bw - 1e-9).toInt().coerceAtLeast(0)
+            val before = ceil((lo - needLo) / bw - 1e-9).toInt().coerceIn(0, MaxWiden)
+            val after = ceil((needHi - hi) / bw - 1e-9).toInt().coerceIn(0, MaxWiden)
             if (before > 0 || after > 0) {
                 val oldCounts = counts
                 val oldErr = meanErr
