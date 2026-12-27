@@ -36,15 +36,15 @@ private fun Fact(label: String, value: String, note: String? = null) {
 }
 
 @Composable
-internal fun StratumDialog(sample: NtpSample?, onDismiss: () -> Unit) {
+internal fun StratumDialog(sample: NtpSample?, onDismiss: () -> Unit, host: String = Calibrator.server, note: String? = null) {
     InfoDialog("Stratum", onDismiss) {
         Body("The stratum counts the steps between a time server and a real reference clock.")
         Body("0 is the clock itself (atomic, GPS, radio). 1 is a server wired straight to one. 2 gets its time from a stratum 1, 3 from a 2, and so on. 16 means \"not synchronized\".")
         Body("A lower number is closer to the source, but not automatically more accurate: the network between you and the server usually matters more.")
         Spacer(Modifier.height(4.dp))
-        Text(Calibrator.server, fontFamily = CalMono, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        Text(host, fontFamily = CalMono, fontWeight = FontWeight.Bold, fontSize = 14.sp)
         if (sample == null) {
-            Body("No answer from this server yet.")
+            Body(note ?: "No answer from this server yet.")
         } else {
             Fact("Stratum", sample.stratum.toString())
             Fact(

@@ -29,6 +29,8 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -194,11 +196,15 @@ private fun UtcCard(now: Instant) {
 @OptIn(ExperimentalFoundationApi::class)
 private fun ZoneBlock(def: ZoneDef, now: Instant) {
     val info = zoneInfo(def, now)
+    var showSwitches by remember { mutableStateOf(false) }
+    if (showSwitches) SwitchDialog(def, now) { showSwitches = false }
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             AbbrChip(def.stdAbbr, active = !info.isDst)
             def.dstAbbr?.let { AbbrChip(it, active = info.isDst) }
-            info.nextSwitch?.let { SwitchDate(it) }
+            info.nextSwitch?.let { date ->
+                SwitchDate(date, onClick = { showSwitches = true })
+            }
             Spacer(Modifier.weight(1f))
             Text(clockText(now, def.zoneId), style = ClockStyle, maxLines = 1, softWrap = false)
         }
@@ -264,8 +270,14 @@ private fun AbbrChip(text: String, active: Boolean) {
 }
 
 @Composable
-private fun SwitchDate(date: LocalDate) {
-    Column(Modifier.padding(start = 4.dp)) {
+private fun SwitchDate(date: LocalDate, onClick: () -> Unit) {
+    Column(
+        Modifier
+            .padding(start = 4.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+    ) {
         val style = TextStyle(fontFamily = Mono, fontSize = Dims.SwitchDate, fontWeight = FontWeight.Bold)
         Text("${date.year}.", style = style, color = dimColor())
         Text("%02d.%02d".format(date.monthValue, date.dayOfMonth), style = style, color = dimColor())
@@ -303,5 +315,48 @@ private fun clockText(now: Instant, zone: ZoneId): AnnotatedString {
             }
         }
         append(body)
+    }
+}
+
+/** When and why the clocks change in this zone: the rule in words, then the switches 3 years back and ahead. */
+@Composable
+private fun SwitchDialog(def: ZoneDef, now: Instant, onDismiss: () -> Unit) {
+    val events = remember(def.zoneId, now.epochSecond / 86400) { switchEvents(def, now) }
+    val rules = remember(def.zoneId) { switchRuleSentences(def) }
+    val next = events.firstOrNull { it.instant.isAfter(now) }
+    InfoDialog("${def.stdAbbr} / ${def.dstAbbr ?: ""} switch", onDismiss) {
+        Text(def.zoneId.id, fontSize = 12.sp, fontFamily = Mono, color = dimColor())
+        Text("The rule", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        if (rules.isEmpty()) {
+            Text(
+                "This zone has no repeating rule right now. Its switch dates come straight from the time zone database.",
+                fontSize = 13.sp,
+            )
+        } else {
+            rules.forEach { Text(it, fontSize = 13.sp) }
+        }
+        Text("Switch dates", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        if (events.isEmpty()) {
+            Text("None in these years.", fontSize = 13.sp, color = dimColor())
+        }
+        events.forEach { e ->
+            val past = e.instant.isBefore(now)
+            val color = when {
+                e == next -> MaterialTheme.colorScheme.primary
+                past -> dimColor()
+                else -> MaterialTheme.colorScheme.onSurface
+            }
+            Text(
+                "%d.%02d.%02d. %s  %s → %s  %s → %s".format(
+                    e.date.year, e.date.monthValue, e.date.dayOfMonth, e.weekday,
+                    e.before, e.after, formatOffset(e.offsetBefore), formatOffset(e.offsetAfter),
+                ),
+                fontSize = 12.sp, fontFamily = Mono, color = color,
+            )
+        }
+        Text(
+            "Times are local time just before the switch and just after it. The mint line is the next one.",
+            fontSize = 11.sp, color = dimColor(),
+        )
     }
 }

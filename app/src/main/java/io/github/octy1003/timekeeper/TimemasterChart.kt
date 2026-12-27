@@ -765,6 +765,7 @@ internal fun FilterDialog(onDismiss: () -> Unit) {
             value = maxDistance,
             onValueChange = { maxDistance = it; apply() },
             label = { Text("Leave out answers with Δt more than … ms away") },
+            supportingText = { Text("Only works once 3 answers have passed the error rule.") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier.fillMaxWidth(),

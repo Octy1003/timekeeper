@@ -115,6 +115,8 @@ object Timemaster {
     const val MIN_GAP_MS = 15_000L
     /** how many answers the histogram keeps (the newest ones) */
     const val HISTORY_MAX = 1000
+    /** The "too far away" rule needs at least this many answers that passed the error rule. */
+    const val MIN_FOR_DISTANCE = 3
     private const val MAX_BACKOFF_MS = 15 * 60_000L
     /** after the tab opens, the first request waits this long, so the dot is seen moving on from where it was */
     private const val SETTLE_MS = 400L
@@ -136,6 +138,9 @@ object Timemaster {
         private set
     /** false: ask only while the Timemaster tab is open. true: ask while the app is on screen, whichever tab. */
     var askWhileAppOpen by mutableStateOf(false)
+        private set
+    /** How many servers the list shows on one page. 0 = as many as fit the screen. */
+    var serversPerPage by mutableIntStateOf(0)
         private set
     // The filters (the menu at the top right of the histogram). An answer that fails one is left out of the estimate,
     // before the formula sees the rest. null = that rule is off.
@@ -239,6 +244,7 @@ object Timemaster {
         perServerSec = p.getInt("tmPerServerSec", 30).coerceAtLeast(15)
         requestsPaused = p.getBoolean("tmPaused", false)
         askWhileAppOpen = p.getBoolean("tmAskWholeApp", false)
+        serversPerPage = p.getInt("tmPerPage", 0).coerceIn(0, 12)
         filterMaxErrorMs = p.getString("tmFiltErr", null)?.toDoubleOrNull()
         filterMaxDistanceMs = p.getString("tmFiltDist", null)?.toDoubleOrNull()
         filterAroundMedian = p.getBoolean("tmFiltMedian", false)
@@ -360,6 +366,11 @@ object Timemaster {
     private fun reevaluateHistory() {
         for (p in points) evaluate(p)
         historyVersion++
+    }
+
+    fun selectServersPerPage(value: Int) {
+        serversPerPage = value.coerceIn(0, 12)
+        prefs?.edit()?.putInt("tmPerPage", serversPerPage)?.apply()
     }
 
     fun selectAskWhileAppOpen(value: Boolean) {
@@ -656,13 +667,19 @@ object Timemaster {
         if (displayIntervalMs <= 0 || shown == null) publish()
     }
 
-    /** Splits the answers into those that pass the filters and those that don't (with the reason, for the dialogs). */
+    /**
+     * Splits the answers into those that pass the filters and those that don't (with the reason, for the dialogs).
+     * The distance rule only works once at least [MIN_FOR_DISTANCE] answers got through the error rule: with fewer,
+     * "away from the median" means nothing (with one answer it is always 0).
+     */
     private fun applyFilters(moved: List<NtpSample>): Pair<List<NtpSample>, List<CombinedInput>> {
         val maxError = filterMaxErrorMs
         val maxDistance = filterMaxDistanceMs
         if (maxError == null && maxDistance == null) return moved to emptyList()
+        val errorOk = moved.filter { maxError == null || it.errorNs / 1e6 <= maxError }
+        val distanceOn = maxDistance != null && errorOk.size >= MIN_FOR_DISTANCE
         val centreMs = if (filterAroundMedian) {
-            val sorted = moved.map { -it.offsetNs / 1e6 }.sorted()
+            val sorted = errorOk.map { -it.offsetNs / 1e6 }.sorted()
             if (sorted.isEmpty()) 0.0 else if (sorted.size % 2 == 1) sorted[sorted.size / 2] else (sorted[sorted.size / 2 - 1] + sorted[sorted.size / 2]) / 2
         } else {
             filterAroundMs
@@ -676,7 +693,7 @@ object Timemaster {
             val reason = when {
                 maxError != null && errorMs > maxError ->
                     String.format(java.util.Locale.ROOT, "its error of ± %.1f ms is above the limit of %.1f ms", errorMs, maxError)
-                maxDistance != null && abs(deltaMs - centreMs) > maxDistance ->
+                distanceOn && maxDistance != null && abs(deltaMs - centreMs) > maxDistance ->
                     String.format(java.util.Locale.ROOT, "its Δt is %.1f ms away from %s, the limit is %.1f ms", abs(deltaMs - centreMs), centreName, maxDistance)
                 else -> null
             }

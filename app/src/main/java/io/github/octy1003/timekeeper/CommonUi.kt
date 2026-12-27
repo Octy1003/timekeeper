@@ -520,7 +520,7 @@ internal fun liveOffsetNs(s: NtpSample?): Long? {
 internal fun resultMsText(deltaMs: Double?, errorMs: Double?): String {
     if (deltaMs == null) return "(–) ms"
     val d = String.format(Locale.ROOT, "%+.3f", deltaMs)
-    return if (errorMs == null) "$d ms" else "($d ±${String.format(Locale.ROOT, "%.3f", errorMs)}) ms"
+    return if (errorMs == null) "$d ms" else "($d ± ${String.format(Locale.ROOT, "%.3f", errorMs)}) ms"
 }
 
 internal fun errorPartsNs(errorNs: Long?): Pair<String, String> {

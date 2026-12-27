@@ -281,7 +281,11 @@ private fun ServerSection(onEdit: () -> Unit, onRate: () -> Unit) {
     val landscape = isLandscape()
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
     // as many rows as fit; sideways there is less height
-    val pageSize = if (landscape) 3 else ((screenHeightDp * 0.12f) / ServerRowDp).toInt().coerceIn(3, 6)
+    val fitSize = if (landscape) 3 else ((screenHeightDp * 0.12f) / ServerRowDp).toInt().coerceIn(3, 6)
+    val pageSize = if (Timemaster.serversPerPage > 0) Timemaster.serversPerPage else fitSize
+    var showPageSize by remember { mutableStateOf(false) }
+    var showCounts by remember { mutableStateOf(false) }
+    var stratumOf by remember { mutableStateOf<TmServer?>(null) }
     val pages = ((enabled.size + pageSize - 1) / pageSize).coerceAtLeast(1)
     // The dot sits on the server being asked. Between two requests of a reopened tab (and while the tab is opening)
     // that is the one asked last, so the list opens on its page with the dot there, and the dot then slides on.
@@ -312,7 +316,12 @@ private fun ServerSection(onEdit: () -> Unit, onRate: () -> Unit) {
         }
         val targetPage = activeIdx / pageSize
         val targetY = (activeIdx % pageSize) * rowPx + (rowPx - dotPx) / 2f
-        if (targetPage != shownPage) {
+        if (targetPage != shownPage && pageSize == 1) {
+            // one server per page: the dot stays where it is, only the name changes under it
+            shownPage = targetPage
+            dotY.snapTo(targetY)
+            dotVisible = true
+        } else if (targetPage != shownPage) {
             dotVisible = false
             delay(fadeMs.toLong())
             shownPage = targetPage
@@ -329,6 +338,21 @@ private fun ServerSection(onEdit: () -> Unit, onRate: () -> Unit) {
         dotAlpha.animateTo(if (dotVisible) 1f else 0f, tween(fadeMs))
     }
 
+    if (showPageSize) PageSizeDialog(fitSize) { showPageSize = false }
+    if (showCounts) ServerCountDialog(enabled) { showCounts = false }
+    stratumOf?.let { server ->
+        StratumDialog(
+            sample = server.sample,
+            onDismiss = { stratumOf = null },
+            host = server.host,
+            note = when {
+                server.blocked -> "This server refused our request (DENY or RSTR), so it is left alone until you edit the list or restart the app."
+                server.ignoredStratum > 0 -> "It answered with stratum ${server.ignoredStratum}, which means it is not synchronized. Its answers are ignored."
+                server.problem != null -> "No usable answer: ${server.problem}."
+                else -> null
+            },
+        )
+    }
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -340,10 +364,12 @@ private fun ServerSection(onEdit: () -> Unit, onRate: () -> Unit) {
             ) {
                 Text("NTP servers", fontSize = 15.sp, fontFamily = CalMono, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary, maxLines = 1)
             }
-            Text(
-                if (enabled.size == 1) "1 server" else "${enabled.size} servers",
-                fontSize = 15.sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor(), maxLines = 1,
-            )
+            Box(Modifier.clip(RoundedCornerShape(12.dp)).clickable { showCounts = true }.padding(horizontal = 4.dp, vertical = 4.dp)) {
+                Text(
+                    if (enabled.size == 1) "1 server" else "${enabled.size} servers",
+                    fontSize = 15.sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor(), maxLines = 1,
+                )
+            }
         }
         Spacer(Modifier.height(10.dp))
         Box(Modifier.fillMaxWidth().height(ServerRowDp.dp * pageSize)) {
@@ -359,10 +385,19 @@ private fun ServerSection(onEdit: () -> Unit, onRate: () -> Unit) {
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text(
-                            stratumText(server),
-                            fontSize = 13.sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor(), maxLines = 1,
-                        )
+                        Box(
+                            Modifier
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { stratumOf = server }
+                                .padding(horizontal = 4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                stratumText(server),
+                                fontSize = 13.sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor(), maxLines = 1,
+                            )
+                        }
                     }
                 }
             }
@@ -381,6 +416,7 @@ private fun ServerSection(onEdit: () -> Unit, onRate: () -> Unit) {
                 Modifier
                     .clip(RoundedCornerShape(50))
                     .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f))
+                    .clickable { showPageSize = true }
                     .padding(horizontal = 10.dp, vertical = 3.dp),
             ) {
                 Text("${page + 1}/$pages", fontSize = 12.sp, fontFamily = CalMono, fontWeight = FontWeight.Bold, color = mutedColor(), maxLines = 1)
@@ -388,6 +424,96 @@ private fun ServerSection(onEdit: () -> Unit, onRate: () -> Unit) {
             Spacer(Modifier.width(28.dp))
             Box(Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onRate).padding(vertical = 4.dp, horizontal = 4.dp)) {
                 Text(rateLabel(), fontSize = 15.sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor(), maxLines = 1)
+            }
+        }
+    }
+}
+
+/** Which of the list's groups a server belongs to, in the order the groups are shown. */
+private fun serverGroup(server: TmServer): String = when {
+    server.blocked -> "refused"
+    server.ignoredStratum > 0 -> "ignored"
+    server.sample != null -> "s${server.sample!!.stratum}"
+    server.problem != null -> "none"
+    else -> "unasked"
+}
+
+private fun groupTitle(key: String): String = when {
+    key == "refused" -> "Refused our request"
+    key == "ignored" -> "Not synchronized, ignored"
+    key == "none" -> "Didn't answer"
+    key == "unasked" -> "Not asked yet"
+    else -> "Stratum ${key.removePrefix("s")}"
+}
+
+/** How many servers sit in each stratum (and how many didn't answer or weren't asked), each line opening its servers. */
+@Composable
+private fun ServerCountDialog(servers: List<TmServer>, onDismiss: () -> Unit) {
+    var open by remember { mutableStateOf<String?>(null) }
+    val groups = servers.groupBy(::serverGroup)
+    val strata = groups.keys.filter { it.startsWith("s") }.sortedBy { it.removePrefix("s").toIntOrNull() ?: 99 }
+    val keys = strata + listOf("none", "unasked") + listOf("refused", "ignored").filter { groups.containsKey(it) }
+    val current = open
+    InfoDialog(if (current == null) "Servers by stratum" else groupTitle(current), onDismiss) {
+        if (current == null) {
+            Text(
+                "Tap a line to see its servers. Stratum is the number of steps from a reference clock; lower is closer to it, not always better.",
+                fontSize = 12.sp, color = mutedColor(),
+            )
+            keys.forEach { key ->
+                val n = groups[key]?.size ?: 0
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(enabled = n > 0) { open = key }
+                        .padding(vertical = 8.dp, horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(groupTitle(key), fontFamily = CalMono, fontSize = 14.sp, modifier = Modifier.weight(1f), color = if (n > 0) MaterialTheme.colorScheme.onSurface else mutedColor())
+                    Text(n.toString(), fontFamily = CalMono, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = if (n > 0) MaterialTheme.colorScheme.primary else mutedColor())
+                }
+            }
+            Text("${servers.size} servers in the list.", fontSize = 12.sp, color = mutedColor())
+        } else {
+            TextButton(onClick = { open = null }) { Text("‹ All groups") }
+            val list = groups[current].orEmpty()
+            if (list.isEmpty()) Text("None.", fontSize = 13.sp, color = mutedColor())
+            list.forEach { server ->
+                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                    Text(server.host, fontFamily = CalMono, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    val detail = server.sample?.let { resultMsText(-it.offsetNs / 1e6, it.errorNs / 1e6) } ?: server.problem
+                    if (detail != null) Text(detail, fontFamily = CalMono, fontSize = 12.sp, color = mutedColor())
+                }
+            }
+        }
+    }
+}
+
+/** How many servers the list shows on a page. */
+@Composable
+private fun PageSizeDialog(fitSize: Int, onDismiss: () -> Unit) {
+    val choices = listOf(0, 1, 2, 3, 4, 5, 6, 8, 10, 12)
+    InfoDialog("Servers per page", onDismiss) {
+        Text(
+            "With one server per page the dot stays in place and only the name under it changes.",
+            fontSize = 12.sp, color = mutedColor(),
+        )
+        choices.forEach { n ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .selectable(selected = n == Timemaster.serversPerPage, role = Role.RadioButton) { Timemaster.selectServersPerPage(n) }
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = n == Timemaster.serversPerPage,
+                    onClick = null,
+                    colors = RadioButtonDefaults.colors(unselectedColor = mutedColor()),
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(if (n == 0) "Fit the screen ($fitSize now)" else n.toString(), fontFamily = CalMono, fontSize = 14.sp)
             }
         }
     }
