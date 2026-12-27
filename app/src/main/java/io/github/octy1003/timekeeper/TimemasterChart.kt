@@ -63,6 +63,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.Instant
@@ -549,6 +550,14 @@ internal fun ChartPanel(
                 )
             }
         }
+        // the combined result, in milliseconds
+        val result = Timemaster.shown
+        Text(
+            resultMsText(result?.let { -it.offsetNs / 1e6 }, result?.let { it.errorNs / 1e6 }),
+            fontSize = 14.sp, fontFamily = CalMono, fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        )
     }
     tapped?.let { DotDialog(it, onDismiss = { tapped = null }) }
     if (showFilter) FilterDialog(onDismiss = { showFilter = false })

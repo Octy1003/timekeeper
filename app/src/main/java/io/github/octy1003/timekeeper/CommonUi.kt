@@ -275,11 +275,10 @@ internal fun FilmDialog(
     val hm = String.format(Locale.ROOT, "%02d:%02d", secondOfDay / 3600, secondOfDay % 3600 / 60)
     val sec = String.format(Locale.ROOT, "%02d.%03d", secondOfDay % 60, milli)
     val (errorWhole, errorFrac) = errorPartsNs(errorNs)
-    val hzLabel = when {
-        hz <= 0f -> "… Hz"
-        bestHz - hz > 5f -> "${hz.roundToInt()} Hz · display can do ${bestHz.roundToInt()}"
-        else -> "${hz.roundToInt()} Hz"
-    }
+    val hzLabel = if (hz <= 0f) "… Hz" else "${hz.roundToInt()} Hz"
+    val maxHzLabel = if (bestHz <= 0f) "max. … Hz" else "max. ${bestHz.roundToInt()} Hz"
+    val errorLabel = "± ${errorWhole.removePrefix("±")}$errorFrac"
+
     val ageLabel = if (syncedAtElapsedMs == null) "not synced" else ageText(elapsed - syncedAtElapsedMs) + " ago"
     val topLine = "$hm  ${formatOffset(zone.rules.getOffset(Instant.ofEpochMilli(ms)))}  $ageLabel"
 
@@ -329,29 +328,47 @@ internal fun FilmDialog(
             val byHeight = with(density) { (constraints.maxHeight * 0.34f).toSp().value }
             val main = minOf(byWidth, byHeight)
             val small = (main * 0.382f).sp
-            // the top line is 1/φ² of the seconds, but shrinks a little if it would not fit upright
-            val topSize = minOf(main * 0.382f, 100f * (constraints.maxWidth * 0.96f) / topWidth).sp
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            // The block is as wide as the seconds. The lines around them are 1/φ² of that size, shrink a little if
+            // they would not fit, and the lines with two texts have one at each edge of the block.
+            val blockPx = probeWidth * main / 100f
+            val blockWidth = with(density) { blockPx.toDp() }
+            val topSize = minOf(main * 0.382f, 100f * blockPx / topWidth).sp
+            val noSpacing = LocalTextStyle.current.copy(letterSpacing = 0.sp)
+            Column(Modifier.width(blockWidth)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(
+                        "Film mode",
+                        fontSize = (main * 0.236f).sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor(),
+                        maxLines = 1, softWrap = false, style = noSpacing,
+                    )
+                    Text(
+                        maxHzLabel,
+                        fontSize = (main * 0.236f).sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor(),
+                        maxLines = 1, softWrap = false, style = noSpacing,
+                    )
+                }
                 Text(
                     topLine,
                     fontSize = topSize, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor(),
-                    maxLines = 1, softWrap = false, style = LocalTextStyle.current.copy(letterSpacing = 0.sp),
+                    maxLines = 1, softWrap = false, style = noSpacing,
                 )
                 Text(
                     sec,
                     fontSize = main.sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold,
-                    maxLines = 1, softWrap = false, style = LocalTextStyle.current.copy(letterSpacing = 0.sp),
+                    maxLines = 1, softWrap = false, style = noSpacing,
                 )
-                Text(
-                    "$errorWhole$errorFrac",
-                    fontSize = small, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor(),
-                    maxLines = 1, softWrap = false, style = LocalTextStyle.current.copy(letterSpacing = 0.sp),
-                )
-                Text(
-                    hzLabel,
-                    fontSize = (main * 0.236f).sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor(),
-                    maxLines = 1, softWrap = false, style = LocalTextStyle.current.copy(letterSpacing = 0.sp),
-                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(
+                        hzLabel,
+                        fontSize = small, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor(),
+                        maxLines = 1, softWrap = false, style = noSpacing,
+                    )
+                    Text(
+                        errorLabel,
+                        fontSize = small, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor(),
+                        maxLines = 1, softWrap = false, style = noSpacing,
+                    )
+                }
             }
         }
     }
@@ -497,6 +514,13 @@ internal fun liveOffsetNs(s: NtpSample?): Long? {
     val stepNs = (TimeSource.phoneWallNs() - elapsedNs) - (s.t1Ns - s.t1ElapsedNs)
     val tolerance = 50_000_000L + (elapsedNs - s.t1ElapsedNs).coerceAtLeast(0L) / 10_000L
     return if (abs(stepNs) > tolerance) s.offsetNs - stepNs else s.offsetNs
+}
+
+/** "(+1.234 ±0.567) ms": a Δt and its error in milliseconds, always with three decimals. Without an error: "+1.234 ms". */
+internal fun resultMsText(deltaMs: Double?, errorMs: Double?): String {
+    if (deltaMs == null) return "(–) ms"
+    val d = String.format(Locale.ROOT, "%+.3f", deltaMs)
+    return if (errorMs == null) "$d ms" else "($d ±${String.format(Locale.ROOT, "%.3f", errorMs)}) ms"
 }
 
 internal fun errorPartsNs(errorNs: Long?): Pair<String, String> {
