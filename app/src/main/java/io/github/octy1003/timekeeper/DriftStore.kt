@@ -42,8 +42,33 @@ enum class DriftMethod(val key: String, val label: String) {
     }
 }
 
-/** What the graph of one timekeeper shows: 0 timeline, 1 custom scope ([fromMs]..[toMs]), 2 compare the stretches. */
-data class DriftGraphView(val mode: Int = 0, val fromMs: Long? = null, val toMs: Long? = null)
+/**
+ * What the graph of one timekeeper shows.
+ * Time axis [mode]: 0 timeline, 1 custom scope ([fromMs]..[toMs]), 2 compare the stretches (each starts at 0).
+ * Value axis [yMode]: 0 Δt with a range that fits, 1 Δt in a range of your own ([yLo]..[yHi] ms),
+ * 2 drift: Δt − Δt₀, how far each reading is from the first reading of its stretch.
+ */
+data class DriftGraphView(
+    val mode: Int = 0,
+    val fromMs: Long? = null,
+    val toMs: Long? = null,
+    val yMode: Int = 0,
+    val yLo: Double? = null,
+    val yHi: Double? = null,
+)
+
+/**
+ * Which readings of a timekeeper count for its rate and fitted lines. [mode] 0 all of them, 1 only the last [last],
+ * 2 all except the ones in [off]. The ones that don't count stay in the graph, dimmed.
+ */
+data class DriftInclude(val mode: Int = 0, val last: Int = 5, val off: Set<Long> = emptySet()) {
+    /** the ids of the readings that count; [sorted] is oldest first */
+    fun picked(sorted: List<DriftEntry>): Set<Long> = when (mode) {
+        1 -> sorted.takeLast(last.coerceAtLeast(1)).map { it.id }.toSet()
+        2 -> sorted.filter { it.id !in off }.map { it.id }.toSet()
+        else -> sorted.map { it.id }.toSet()
+    }
+}
 
 /** A clock being watched: the phone itself, a wall clock, a wristwatch… [icon] is a key of [DriftIcons]. */
 data class DriftDevice(
@@ -106,7 +131,30 @@ object DriftStore {
             p.getInt("driftMode_$deviceId", 0).coerceIn(0, 2),
             if (p.contains("driftFrom_$deviceId")) p.getLong("driftFrom_$deviceId", 0L) else null,
             if (p.contains("driftTo_$deviceId")) p.getLong("driftTo_$deviceId", 0L) else null,
+            p.getInt("driftYMode_$deviceId", 0).coerceIn(0, 2),
+            p.getString("driftYLo_$deviceId", null)?.toDoubleOrNull(),
+            p.getString("driftYHi_$deviceId", null)?.toDoubleOrNull(),
         )
+    }
+
+    private val includes = mutableStateMapOf<Long, DriftInclude>()
+
+    /** Like [graphView]: reading never writes state. */
+    fun include(deviceId: Long): DriftInclude {
+        val cached = includes[deviceId]
+        if (cached != null) return cached
+        val p = prefs ?: return DriftInclude()
+        val off = (p.getString("driftOff_$deviceId", "") ?: "").split(",").mapNotNull { it.toLongOrNull() }.toSet()
+        return DriftInclude(p.getInt("driftInc_$deviceId", 0).coerceIn(0, 2), p.getInt("driftLast_$deviceId", 5).coerceAtLeast(1), off)
+    }
+
+    fun setInclude(deviceId: Long, value: DriftInclude) {
+        includes[deviceId] = value
+        prefs?.edit()
+            ?.putInt("driftInc_$deviceId", value.mode)
+            ?.putInt("driftLast_$deviceId", value.last)
+            ?.putString("driftOff_$deviceId", value.off.joinToString(","))
+            ?.apply()
     }
 
     fun setGraphView(deviceId: Long, view: DriftGraphView) {
@@ -115,6 +163,9 @@ object DriftStore {
         e.putInt("driftMode_$deviceId", view.mode)
         if (view.fromMs != null) e.putLong("driftFrom_$deviceId", view.fromMs) else e.remove("driftFrom_$deviceId")
         if (view.toMs != null) e.putLong("driftTo_$deviceId", view.toMs) else e.remove("driftTo_$deviceId")
+        e.putInt("driftYMode_$deviceId", view.yMode)
+        if (view.yLo != null) e.putString("driftYLo_$deviceId", view.yLo.toString()) else e.remove("driftYLo_$deviceId")
+        if (view.yHi != null) e.putString("driftYHi_$deviceId", view.yHi.toString()) else e.remove("driftYHi_$deviceId")
         e.apply()
     }
 
@@ -249,7 +300,12 @@ object DriftStore {
         if (id == PhoneId) return
         if (openId == id) open(-1L)
         graphViews.remove(id)
-        prefs?.edit()?.remove("driftMode_$id")?.remove("driftFrom_$id")?.remove("driftTo_$id")?.apply()
+        includes.remove(id)
+        prefs?.edit()
+            ?.remove("driftMode_$id")?.remove("driftFrom_$id")?.remove("driftTo_$id")
+            ?.remove("driftYMode_$id")?.remove("driftYLo_$id")?.remove("driftYHi_$id")
+            ?.remove("driftInc_$id")?.remove("driftLast_$id")?.remove("driftOff_$id")
+            ?.apply()
         devices.removeAll { it.id == id }
         entries.removeAll { it.deviceId == id }
         save()
@@ -405,7 +461,8 @@ object DriftMath {
     }
 
     /** The fit of the latest stretch that has one: that is the clock's drift as it is now. */
-    fun latestFit(sorted: List<DriftEntry>): DriftFit? = segments(sorted).mapNotNull { fit(it) }.lastOrNull()
+    fun latestFit(sorted: List<DriftEntry>, picked: Set<Long>? = null): DriftFit? =
+        segments(sorted).mapNotNull { seg -> fit(if (picked == null) seg else seg.filter { it.id in picked }) }.lastOrNull()
 }
 
 // ---- text ---------------------------------------------------------------------------------------------
