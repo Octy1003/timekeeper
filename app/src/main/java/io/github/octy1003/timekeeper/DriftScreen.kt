@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Router
@@ -47,6 +49,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -63,10 +67,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -74,6 +82,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.LocalDate
@@ -110,7 +119,7 @@ private val SmallSize = (22f * 0.618f).sp
 
 /** A plus in a circle, in the style of the button under the timezones. */
 @Composable
-private fun AddCircleButton(description: String, onClick: () -> Unit) {
+private fun AddCircleButton(description: String, icon: ImageVector = Icons.Filled.Add, onClick: () -> Unit) {
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         FilledIconButton(
             onClick = onClick,
@@ -119,7 +128,7 @@ private fun AddCircleButton(description: String, onClick: () -> Unit) {
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 contentColor = MaterialTheme.colorScheme.primary,
             ),
-        ) { Icon(Icons.Filled.Add, contentDescription = description) }
+        ) { Icon(icon, contentDescription = description) }
     }
 }
 
@@ -196,6 +205,7 @@ private fun summaryText(sorted: List<DriftEntry>): String {
 @Composable
 private fun DriftList(modifier: Modifier, files: DriftFiles, onOpen: (Long) -> Unit) {
     var adding by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
     Column(
         modifier
             .fillMaxSize()
@@ -233,13 +243,25 @@ private fun DriftList(modifier: Modifier, files: DriftFiles, onOpen: (Long) -> U
             }
         }
         Spacer(Modifier.height(16.dp))
-        // new timekeepers are added here (the plus inside a page adds a measurement)
-        AddCircleButton("Add a timekeeper") { adding = true }
-        Spacer(Modifier.height(8.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-            TextButton(onClick = files.importFile) { Text("Import") }
-            TextButton(onClick = files.exportAll) { Text("Export all") }
-        }
+        // adding timekeepers and moving them in and out of files (the plus inside a page adds a measurement)
+        AddCircleButton("Edit the timekeepers", Icons.Filled.Edit) { menu = true }
+    }
+    if (menu) {
+        AlertDialog(
+            onDismissRequest = { menu = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurface,
+            title = { Text("Timekeepers") },
+            text = {
+                Column {
+                    MenuRow("Add a timekeeper", "A wristwatch, a wall clock, anything with a clock.") { menu = false; adding = true }
+                    MenuRow("Import", "Add the timekeepers of a file you exported before.") { menu = false; files.importFile() }
+                    MenuRow("Export all", "Save every timekeeper and its measurements to a file.") { menu = false; files.exportAll() }
+                }
+            },
+            confirmButton = { TextButton(onClick = { menu = false }) { Text("Close") } },
+        )
     }
     if (adding) {
         DeviceDialog(null, onDismiss = { adding = false }, onSaved = { id ->
@@ -250,12 +272,27 @@ private fun DriftList(modifier: Modifier, files: DriftFiles, onOpen: (Long) -> U
 }
 
 @Composable
+private fun MenuRow(title: String, note: String, onClick: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 10.dp),
+    ) {
+        Text(title, fontFamily = CalMono, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = MaterialTheme.colorScheme.primary)
+        Text(note, fontSize = 12.sp, color = mutedColor())
+    }
+}
+
+@Composable
 private fun DeviceScreen(modifier: Modifier, device: DriftDevice, files: DriftFiles) {
     val sorted = DriftStore.entriesOf(device.id)
     var editingDevice by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<DriftEntry?>(null) }
     var creating by remember { mutableStateOf(false) }
-    val fits = DriftMath.segments(sorted).mapNotNull { DriftMath.fit(it) }
+    var editingGraph by remember { mutableStateOf(false) }
+    val latest = DriftMath.latestFit(sorted)
     Column(
         modifier
             .fillMaxSize()
@@ -293,13 +330,18 @@ private fun DeviceScreen(modifier: Modifier, device: DriftDevice, files: DriftFi
             )
         }
         Spacer(Modifier.height(12.dp))
-        DriftChart(sorted, fits, Modifier.fillMaxWidth().height(280.dp))
-        val latest = fits.lastOrNull()
+        DriftChart(sorted, DriftStore.graphView(device.id), onXAxis = { editingGraph = true }, Modifier.fillMaxWidth().height(280.dp))
         if (latest != null) {
+            Spacer(Modifier.height(4.dp))
             Text(
-                "${driftRateDetailText(latest)} · ${latest.count} points since ${driftDateText(latest.fromMs)}",
+                driftRateMsText(latest),
+                fontSize = 15.sp, fontFamily = CalMono, fontWeight = FontWeight.Bold,
+                modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
+            )
+            Text(
+                "${latest.count} points since ${driftDateText(latest.fromMs)}",
                 fontSize = 12.sp, fontFamily = CalMono, color = mutedColor(),
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp), textAlign = TextAlign.End,
+                modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
             )
         }
         Spacer(Modifier.height(12.dp))
@@ -313,6 +355,7 @@ private fun DeviceScreen(modifier: Modifier, device: DriftDevice, files: DriftFi
     if (editingDevice) DeviceDialog(device, onDismiss = { editingDevice = false }, onExport = { files.exportOne(device) })
     if (creating) EntryDialog(device, null, onDismiss = { creating = false })
     editing?.let { EntryDialog(device, it, onDismiss = { editing = null }) }
+    if (editingGraph) GraphViewDialog(device, sorted, onDismiss = { editingGraph = false })
 }
 
 @Composable
@@ -331,7 +374,7 @@ private fun EntryRow(e: DriftEntry, onClick: () -> Unit) {
         Column(Modifier.weight(1f)) {
             val error = e.errorMs?.let { " ±" + driftErrorText(it) } ?: ""
             Text(driftDeltaText(e.deltaMs) + error, fontSize = 20.sp, fontFamily = CalMono, fontWeight = FontWeight.Bold)
-            Text("${e.source.label} • ${driftDateText(e.atMs)}", fontSize = SmallSize, fontFamily = CalMono, color = mutedColor())
+            Text("${e.sourceText()} • ${driftDateText(e.atMs)}", fontSize = SmallSize, fontFamily = CalMono, color = mutedColor())
             if (e.notes.isNotBlank()) {
                 Text(e.notes, fontSize = 13.sp, color = mutedColor(), maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
@@ -482,13 +525,57 @@ private fun SourceChip(label: String, selected: Boolean, onClick: () -> Unit) {
     }
 }
 
+/** Puts its children in a row and moves one to the next line when it would not fit. */
+@Composable
+private fun WrapRow(spacing: Dp, content: @Composable () -> Unit) {
+    Layout(content = content) { measurables, constraints ->
+        val gap = spacing.roundToPx()
+        val placeables = measurables.map { it.measure(constraints.copy(minWidth = 0)) }
+        val xs = IntArray(placeables.size)
+        val ys = IntArray(placeables.size)
+        var x = 0
+        var y = 0
+        var rowHeight = 0
+        for ((i, p) in placeables.withIndex()) {
+            if (x > 0 && x + p.width > constraints.maxWidth) {
+                x = 0
+                y += rowHeight + gap
+                rowHeight = 0
+            }
+            xs[i] = x
+            ys[i] = y
+            x += p.width + gap
+            rowHeight = max(rowHeight, p.height)
+        }
+        layout(constraints.maxWidth, y + rowHeight) {
+            for ((i, p) in placeables.withIndex()) p.placeRelative(xs[i], ys[i])
+        }
+    }
+}
+
 private fun plainMs(v: Double): String = String.format(Locale.ROOT, "%.3f", v)
 
-/** Adds or edits one reading ([entry] null = a new one). For the phone, Calibrate and Timemaster fill in the current numbers. */
+/**
+ * Adds or edits one reading ([entry] null = a new one). Only the device itself has Calibrate and Timemaster, which
+ * fill in the current numbers; everything else is typed in by hand, with the way it was read as a method.
+ * A new reading starts with the source and method of the previous one.
+ */
 @Composable
 private fun EntryDialog(device: DriftDevice, entry: DriftEntry?, onDismiss: () -> Unit) {
     val isNew = entry == null
-    var source by remember { mutableStateOf(entry?.source ?: if (device.builtIn) DriftSource.Calibrate else DriftSource.Manual) }
+    val earlier = remember { DriftStore.entriesOf(device.id) }
+    val lastManual = earlier.lastOrNull { it.source == DriftSource.Manual && it.method != null }
+    var source by remember {
+        mutableStateOf(
+            when {
+                entry != null -> entry.source
+                !device.builtIn -> DriftSource.Manual
+                else -> earlier.lastOrNull()?.source ?: DriftSource.Calibrate
+            },
+        )
+    }
+    var method by remember { mutableStateOf(entry?.method ?: lastManual?.method) }
+    var methodText by remember { mutableStateOf(entry?.methodText ?: lastManual?.methodText ?: "") }
     var deltaText by remember { mutableStateOf(entry?.let { plainMs(it.deltaMs) } ?: "") }
     var errorText by remember { mutableStateOf(entry?.errorMs?.let { plainMs(it) } ?: "") }
     var dateText by remember { mutableStateOf(driftDateFullText(entry?.atMs ?: System.currentTimeMillis())) }
@@ -532,27 +619,51 @@ private fun EntryDialog(device: DriftDevice, entry: DriftEntry?, onDismiss: () -
         onDismiss = onDismiss,
         onSave = {
             if (delta != null && at != null) {
+                val byHand = source == DriftSource.Manual
                 DriftStore.saveEntry(
-                    DriftEntry(entry?.id ?: 0L, device.id, at, delta, error, source, calibrated, notes.trim()),
+                    DriftEntry(
+                        entry?.id ?: 0L, device.id, at, delta, error, source, calibrated, notes.trim(),
+                        if (byHand) method else null,
+                        if (byHand && method == DriftMethod.Custom) methodText.trim() else "",
+                    ),
                 )
                 onDismiss()
             }
         },
     ) {
-        Text("Source", fontSize = 13.sp, color = mutedColor())
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (s in DriftSource.values()) {
-                SourceChip(s.label, source == s) {
-                    source = s
-                    hint = if (isNew && device.builtIn) prefill(s) else null
+        if (device.builtIn) {
+            Text("Source", fontSize = 13.sp, color = mutedColor())
+            WrapRow(8.dp) {
+                for (s in DriftSource.values()) {
+                    SourceChip(s.label, source == s) {
+                        source = s
+                        hint = if (isNew) prefill(s) else null
+                    }
                 }
             }
+            Text("Calibrate and Timemaster fill in their numbers as they are now.", fontSize = 12.sp, color = mutedColor())
+            if (hint != null) Text(hint ?: "", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
         }
-        Text(
-            if (device.builtIn) "Calibrate and Timemaster fill in their numbers as they are now." else "Where the reference time came from.",
-            fontSize = 12.sp, color = mutedColor(),
-        )
-        if (hint != null) Text(hint ?: "", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+        if (source == DriftSource.Manual) {
+            Text("How you read it", fontSize = 13.sp, color = mutedColor())
+            WrapRow(8.dp) {
+                for (m in DriftMethod.values()) SourceChip(m.label, method == m) { method = if (method == m) null else m }
+            }
+            if (method == DriftMethod.Custom) {
+                OutlinedTextField(
+                    value = methodText,
+                    onValueChange = { methodText = it },
+                    label = { Text("Method") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                Text(
+                    "By eye, by a recording of both clocks, or from the value another app shows. Tap the chosen one again to clear it.",
+                    fontSize = 12.sp, color = mutedColor(),
+                )
+            }
+        }
         OutlinedTextField(
             value = deltaText,
             onValueChange = { deltaText = it },
@@ -622,6 +733,72 @@ private fun EntryDialog(device: DriftDevice, entry: DriftEntry?, onDismiss: () -
     }
 }
 
+@Composable
+private fun ChoiceRow(title: String, note: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = null, colors = RadioButtonDefaults.colors(unselectedColor = mutedColor()))
+        Spacer(Modifier.width(12.dp))
+        Column {
+            Text(title, fontFamily = CalMono, fontSize = 14.sp)
+            Text(note, fontSize = 12.sp, color = mutedColor())
+        }
+    }
+}
+
+/** What the graph shows: the whole timeline, a chosen stretch of time, or all the stretches on top of each other. */
+@Composable
+private fun GraphViewDialog(device: DriftDevice, entries: List<DriftEntry>, onDismiss: () -> Unit) {
+    val current = DriftStore.graphView(device.id)
+    var mode by remember { mutableStateOf(current.mode) }
+    var fromText by remember { mutableStateOf(driftDateFullText(current.fromMs ?: entries.firstOrNull()?.atMs ?: System.currentTimeMillis())) }
+    var toText by remember { mutableStateOf(driftDateFullText(current.toMs ?: entries.lastOrNull()?.atMs ?: System.currentTimeMillis())) }
+    val from = parseDriftDate(fromText)
+    val to = parseDriftDate(toText)
+    val rangeOk = from != null && to != null && from < to
+    EditDialog(
+        title = "Graph",
+        saveEnabled = mode != 1 || rangeOk,
+        onDismiss = onDismiss,
+        onSave = {
+            DriftStore.setGraphView(device.id, if (mode == 1) DriftGraphView(1, from, to) else DriftGraphView(mode, current.fromMs, current.toMs))
+            onDismiss()
+        },
+    ) {
+        ChoiceRow("Timeline", "All the measurements, from the first to the last.", mode == 0) { mode = 0 }
+        ChoiceRow("Custom scope", "Only the time between two moments you choose.", mode == 1) { mode = 1 }
+        if (mode == 1) {
+            OutlinedTextField(
+                value = fromText,
+                onValueChange = { fromText = it },
+                label = { Text("From") },
+                isError = from == null,
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = toText,
+                onValueChange = { toText = it },
+                label = { Text("To") },
+                isError = to == null || (from != null && to <= from),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        ChoiceRow(
+            "Compare",
+            "Every time the clock was set starts at 0, so all the stretches sit on top of each other. The newest one is bright.",
+            mode == 2,
+        ) { mode = 2 }
+    }
+}
+
 // ---- the graph ----------------------------------------------------------------------------------------
 
 /** 1, 2 or 5 times a power of ten, about [range] / [target] */
@@ -647,135 +824,199 @@ private fun tickText(v: Double, step: Double, signed: Boolean): String {
 /**
  * Δt of a clock over time: a dot for every reading with its error as a bar, and a line for each stretch between
  * two settings of the clock. A reading taken right after setting the clock is a dot in a ring.
+ * [view] picks what the x axis shows (see [DriftGraphView]); tapping the x axis asks for another one.
  */
 @Composable
-private fun DriftChart(entries: List<DriftEntry>, fits: List<DriftFit>, modifier: Modifier) {
+private fun DriftChart(entries: List<DriftEntry>, view: DriftGraphView, onXAxis: () -> Unit, modifier: Modifier) {
     val measurer = rememberTextMeasurer()
     val axis = mutedColor()
     val ink = MaterialTheme.colorScheme.primary
     val tickStyle = TextStyle(fontSize = 11.sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = axis)
     val titleStyle = TextStyle(fontSize = 15.sp, fontFamily = CalMono, fontWeight = FontWeight.Bold, color = axis)
+    val noRipple = remember { MutableInteractionSource() }
+    val stripHeight = 52.dp
 
-    Canvas(modifier) {
-        val left = 64.dp.toPx()
-        val right = size.width - 28.dp.toPx()
-        val top = 34.dp.toPx()
-        val bottom = size.height - 52.dp.toPx()
-        val stroke = 2.dp.toPx()
-        val arrow = 8.dp.toPx()
+    Box(modifier) {
+        Canvas(Modifier.fillMaxSize()) {
+            val left = 64.dp.toPx()
+            val right = size.width - 28.dp.toPx()
+            val top = 34.dp.toPx()
+            val bottom = size.height - stripHeight.toPx()
+            val stroke = 2.dp.toPx()
+            val arrow = 8.dp.toPx()
 
-        // what the axes show: time since the first reading, and Δt in ms (in s when it is large)
-        val t0 = if (entries.isEmpty()) 0L else entries[0].atMs
-        val spanMs = if (entries.isEmpty()) 1L else max(entries[entries.size - 1].atMs - t0, 1L)
-        val unitMs: Double
-        val unitName: String
-        when {
-            spanMs < 2 * 3_600_000L -> { unitMs = 60_000.0; unitName = "minutes" }
-            spanMs < 2 * 86_400_000L -> { unitMs = 3_600_000.0; unitName = "hours" }
-            else -> { unitMs = 86_400_000.0; unitName = "days" }
-        }
-        val biggest = entries.maxOfOrNull { abs(it.deltaMs) + (it.errorMs ?: 0.0) } ?: 1.0
-        val yScale = if (biggest >= 10_000.0) 1000.0 else 1.0
-        val yName = if (yScale == 1000.0) "s" else "ms"
-        var lo = entries.minOfOrNull { (it.deltaMs - (it.errorMs ?: 0.0)) / yScale } ?: -1.0
-        var hi = entries.maxOfOrNull { (it.deltaMs + (it.errorMs ?: 0.0)) / yScale } ?: 1.0
-        for (f in fits) {
-            for (ms in longArrayOf(f.fromMs, f.toMs)) {
-                val v = f.deltaAt(ms) / yScale
-                lo = min(lo, v)
-                hi = max(hi, v)
+            val rangeFrom = view.fromMs
+            val rangeTo = view.toMs
+            val custom = view.mode == 1 && rangeFrom != null && rangeTo != null && rangeFrom < rangeTo
+            val compare = view.mode == 2
+
+            // one series for every stretch between two settings of the clock
+            val series = ArrayList<DriftSeries>()
+            val stretches = DriftMath.segments(entries)
+            for ((k, seg) in stretches.withIndex()) {
+                val shown = if (custom) seg.filter { it.atMs >= rangeFrom!! && it.atMs <= rangeTo!! } else seg
+                series.add(
+                    DriftSeries(
+                        shown,
+                        DriftMath.fit(seg),
+                        origin = if (compare) seg[0].atMs else if (custom) rangeFrom!! else (entries.firstOrNull()?.atMs ?: 0L),
+                        bright = !compare || k == stretches.size - 1,
+                    ),
+                )
+            }
+            val visible = series.flatMap { it.entries }
+
+            // how far the x axis reaches, in ms from each series' origin
+            val spanMs: Long = when {
+                custom -> rangeTo!! - rangeFrom!!
+                compare -> series.maxOfOrNull { s -> (s.entries.lastOrNull()?.atMs ?: s.origin) - s.origin } ?: 1L
+                else -> if (entries.isEmpty()) 1L else entries[entries.size - 1].atMs - entries[0].atMs
+            }.coerceAtLeast(1L)
+            val unitMs: Double
+            val unitName: String
+            when {
+                spanMs < 2 * 3_600_000L -> { unitMs = 60_000.0; unitName = "minutes" }
+                spanMs < 2 * 86_400_000L -> { unitMs = 3_600_000.0; unitName = "hours" }
+                else -> { unitMs = 86_400_000.0; unitName = "days" }
+            }
+
+            // Δt in ms, or in s when it is large
+            val biggest = visible.maxOfOrNull { abs(it.deltaMs) + (it.errorMs ?: 0.0) } ?: 1.0
+            val yScale = if (biggest >= 10_000.0) 1000.0 else 1.0
+            val yName = if (yScale == 1000.0) "s" else "ms"
+            var lo = visible.minOfOrNull { (it.deltaMs - (it.errorMs ?: 0.0)) / yScale } ?: -1.0
+            var hi = visible.maxOfOrNull { (it.deltaMs + (it.errorMs ?: 0.0)) / yScale } ?: 1.0
+            for (s in series) {
+                val f = s.fit ?: continue
+                if (s.entries.isEmpty()) continue
+                for (ms in longArrayOf(max(f.fromMs, if (custom) rangeFrom!! else f.fromMs), min(f.toMs, if (custom) rangeTo!! else f.toMs))) {
+                    val v = f.deltaAt(ms) / yScale
+                    lo = min(lo, v)
+                    hi = max(hi, v)
+                }
+            }
+            if (hi - lo < 1e-9) {
+                lo = lo - 1.0
+                hi = hi + 1.0
+            }
+            val padY = (hi - lo) * 0.12
+            lo = lo - padY
+            hi = hi + padY
+            val xSpan = spanMs / unitMs
+            val xLo = -xSpan * 0.06
+            val xHi = xSpan * 1.06
+            fun xOf(relMs: Long) = left + (((relMs / unitMs) - xLo) / (xHi - xLo)).toFloat() * (right - left)
+            fun yOf(v: Double) = bottom - ((v - lo) / (hi - lo)).toFloat() * (bottom - top)
+
+            // the two axes, with arrow heads
+            val xEnd = right + 14.dp.toPx()
+            val yEnd = top - 16.dp.toPx()
+            drawLine(axis, Offset(left, bottom), Offset(xEnd, bottom), stroke, StrokeCap.Round)
+            drawLine(axis, Offset(xEnd, bottom), Offset(xEnd - arrow, bottom - arrow * 0.7f), stroke, StrokeCap.Round)
+            drawLine(axis, Offset(xEnd, bottom), Offset(xEnd - arrow, bottom + arrow * 0.7f), stroke, StrokeCap.Round)
+            drawLine(axis, Offset(left, bottom), Offset(left, yEnd), stroke, StrokeCap.Round)
+            drawLine(axis, Offset(left, yEnd), Offset(left - arrow * 0.7f, yEnd + arrow), stroke, StrokeCap.Round)
+            drawLine(axis, Offset(left, yEnd), Offset(left + arrow * 0.7f, yEnd + arrow), stroke, StrokeCap.Round)
+
+            // ticks on y
+            val yStep = niceStep(hi - lo, 4)
+            var v = ceil(lo / yStep) * yStep
+            while (v <= hi) {
+                val y = yOf(v)
+                drawLine(axis, Offset(left - 6.dp.toPx(), y), Offset(left, y), stroke)
+                val label = measurer.measure(tickText(v, yStep, true), tickStyle)
+                drawText(label, topLeft = Offset(left - 10.dp.toPx() - label.size.width, y - label.size.height / 2f))
+                v = v + yStep
+            }
+            // ticks on x
+            val xStep = niceStep(xHi - xLo, 5)
+            var xv = ceil(xLo / xStep) * xStep
+            var labelBottom = bottom
+            while (xv <= xHi) {
+                val x = left + ((xv - xLo) / (xHi - xLo)).toFloat() * (right - left)
+                drawLine(axis, Offset(x, bottom), Offset(x, bottom + 6.dp.toPx()), stroke)
+                val label = measurer.measure(tickText(xv, xStep, false), tickStyle)
+                drawText(label, topLeft = Offset(x - label.size.width / 2f, bottom + 10.dp.toPx()))
+                labelBottom = max(labelBottom, bottom + 10.dp.toPx() + label.size.height)
+                xv = xv + xStep
+            }
+            // axis titles
+            val xTitle = measurer.measure(if (compare) "t since set [$unitName]" else "t [$unitName]", titleStyle)
+            drawText(xTitle, topLeft = Offset(xEnd - xTitle.size.width, labelBottom + 4.dp.toPx()))
+            val yTitle = measurer.measure("Δt [$yName]", titleStyle)
+            val cx = 12.dp.toPx()
+            val cy = top + yTitle.size.width / 2f
+            rotate(-90f, pivot = Offset(cx, cy)) {
+                drawText(yTitle, topLeft = Offset(cx - yTitle.size.width / 2f, cy - yTitle.size.height / 2f))
+            }
+
+            if (visible.isEmpty()) {
+                val text = if (entries.isEmpty()) "no measurements yet" else "nothing in this time range"
+                val note = measurer.measure(text, tickStyle)
+                drawText(note, topLeft = Offset(left + (right - left - note.size.width) / 2f, top + (bottom - top - note.size.height) / 2f))
+                return@Canvas
+            }
+
+            // Everything below stays inside the plot. In compare mode the old stretches are dimmed, the newest is bright.
+            clipRect(left = left - 8.dp.toPx(), top = top - 12.dp.toPx(), right = right + 12.dp.toPx(), bottom = bottom + 8.dp.toPx()) {
+                val thin = 1.5.dp.toPx()
+                val cap = 4.dp.toPx()
+                // dimmed stretches first, so the bright one is on top
+                for (s in series.sortedBy { it.bright }) {
+                    if (s.entries.isEmpty()) continue
+                    val color = if (s.bright) ink else ink.copy(alpha = 0.3f)
+                    val f = s.fit
+                    if (f != null) {
+                        drawLine(
+                            color.copy(alpha = if (s.bright) 0.6f else 0.3f),
+                            Offset(xOf(f.fromMs - s.origin), yOf(f.deltaAt(f.fromMs) / yScale)),
+                            Offset(xOf(f.toMs - s.origin), yOf(f.deltaAt(f.toMs) / yScale)),
+                            strokeWidth = stroke, cap = StrokeCap.Round,
+                        )
+                    }
+                    for (e in s.entries) {
+                        val err = e.errorMs ?: continue
+                        val x = xOf(e.atMs - s.origin)
+                        val y1 = yOf((e.deltaMs - err) / yScale)
+                        val y2 = yOf((e.deltaMs + err) / yScale)
+                        drawLine(color, Offset(x, y1), Offset(x, y2), thin)
+                        drawLine(color, Offset(x - cap, y1), Offset(x + cap, y1), thin)
+                        drawLine(color, Offset(x - cap, y2), Offset(x + cap, y2), thin)
+                    }
+                    for (e in s.entries) {
+                        val c = Offset(xOf(e.atMs - s.origin), yOf(e.deltaMs / yScale))
+                        if (e.calibrated) {
+                            drawCircle(color, radius = 7.dp.toPx(), center = c, style = Stroke(2.dp.toPx()))
+                            drawCircle(color, radius = 3.5.dp.toPx(), center = c)
+                        } else {
+                            drawCircle(color, radius = 4.5.dp.toPx(), center = c)
+                        }
+                    }
+                }
             }
         }
-        if (hi - lo < 1e-9) {
-            lo = lo - 1.0
-            hi = hi + 1.0
-        }
-        val padY = (hi - lo) * 0.12
-        lo = lo - padY
-        hi = hi + padY
-        val xSpan = if (entries.size < 2) 1.0 else spanMs / unitMs
-        val xLo = -xSpan * 0.06
-        val xHi = xSpan * 1.06
-        fun xOf(ms: Long) = left + ((((ms - t0) / unitMs) - xLo) / (xHi - xLo)).toFloat() * (right - left)
-        fun yOf(v: Double) = bottom - ((v - lo) / (hi - lo)).toFloat() * (bottom - top)
-
-        // the two axes, with arrow heads
-        val xEnd = right + 14.dp.toPx()
-        val yEnd = top - 16.dp.toPx()
-        drawLine(axis, Offset(left, bottom), Offset(xEnd, bottom), stroke, StrokeCap.Round)
-        drawLine(axis, Offset(xEnd, bottom), Offset(xEnd - arrow, bottom - arrow * 0.7f), stroke, StrokeCap.Round)
-        drawLine(axis, Offset(xEnd, bottom), Offset(xEnd - arrow, bottom + arrow * 0.7f), stroke, StrokeCap.Round)
-        drawLine(axis, Offset(left, bottom), Offset(left, yEnd), stroke, StrokeCap.Round)
-        drawLine(axis, Offset(left, yEnd), Offset(left - arrow * 0.7f, yEnd + arrow), stroke, StrokeCap.Round)
-        drawLine(axis, Offset(left, yEnd), Offset(left + arrow * 0.7f, yEnd + arrow), stroke, StrokeCap.Round)
-
-        // ticks on y
-        val yStep = niceStep(hi - lo, 4)
-        var v = ceil(lo / yStep) * yStep
-        while (v <= hi) {
-            val y = yOf(v)
-            drawLine(axis, Offset(left - 6.dp.toPx(), y), Offset(left, y), stroke)
-            val label = measurer.measure(tickText(v, yStep, true), tickStyle)
-            drawText(label, topLeft = Offset(left - 10.dp.toPx() - label.size.width, y - label.size.height / 2f))
-            v = v + yStep
-        }
-        // ticks on x
-        val xStep = niceStep(xHi - xLo, 5)
-        var xv = ceil(xLo / xStep) * xStep
-        var labelBottom = bottom
-        while (xv <= xHi) {
-            val x = left + ((xv - xLo) / (xHi - xLo)).toFloat() * (right - left)
-            drawLine(axis, Offset(x, bottom), Offset(x, bottom + 6.dp.toPx()), stroke)
-            val label = measurer.measure(tickText(xv, xStep, false), tickStyle)
-            drawText(label, topLeft = Offset(x - label.size.width / 2f, bottom + 10.dp.toPx()))
-            labelBottom = max(labelBottom, bottom + 10.dp.toPx() + label.size.height)
-            xv = xv + xStep
-        }
-        // axis titles
-        val xTitle = measurer.measure("t [$unitName]", titleStyle)
-        drawText(xTitle, topLeft = Offset(xEnd - xTitle.size.width, labelBottom + 4.dp.toPx()))
-        val yTitle = measurer.measure("Δt [$yName]", titleStyle)
-        val cx = 12.dp.toPx()
-        val cy = top + yTitle.size.width / 2f
-        rotate(-90f, pivot = Offset(cx, cy)) {
-            drawText(yTitle, topLeft = Offset(cx - yTitle.size.width / 2f, cy - yTitle.size.height / 2f))
-        }
-
-        if (entries.isEmpty()) {
-            val note = measurer.measure("no measurements yet", tickStyle)
-            drawText(note, topLeft = Offset(left + (right - left - note.size.width) / 2f, top + (bottom - top - note.size.height) / 2f))
-            return@Canvas
-        }
-
-        // a line for each stretch, from the reading after setting the clock to the last one before the next setting
-        for (f in fits) {
-            drawLine(
-                ink.copy(alpha = 0.6f),
-                Offset(xOf(f.fromMs), yOf(f.deltaAt(f.fromMs) / yScale)),
-                Offset(xOf(f.toMs), yOf(f.deltaAt(f.toMs) / yScale)),
-                strokeWidth = stroke, cap = StrokeCap.Round,
-            )
-        }
-        // the readings: vertical error bars with caps, then the dots
-        val thin = 1.5.dp.toPx()
-        val cap = 4.dp.toPx()
-        for (e in entries) {
-            val err = e.errorMs ?: continue
-            val x = xOf(e.atMs)
-            val y1 = yOf((e.deltaMs - err) / yScale)
-            val y2 = yOf((e.deltaMs + err) / yScale)
-            drawLine(ink, Offset(x, y1), Offset(x, y2), thin)
-            drawLine(ink, Offset(x - cap, y1), Offset(x + cap, y1), thin)
-            drawLine(ink, Offset(x - cap, y2), Offset(x + cap, y2), thin)
-        }
-        for (e in entries) {
-            val c = Offset(xOf(e.atMs), yOf(e.deltaMs / yScale))
-            if (e.calibrated) {
-                drawCircle(ink, radius = 7.dp.toPx(), center = c, style = Stroke(2.dp.toPx()))
-                drawCircle(ink, radius = 3.5.dp.toPx(), center = c)
-            } else {
-                drawCircle(ink, radius = 4.5.dp.toPx(), center = c)
-            }
-        }
+        // the strip under the plot with the x axis: tap it to choose what the graph shows
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(stripHeight)
+                .semantics { contentDescription = "Time axis" }
+                .clickable(
+                    interactionSource = noRipple,
+                    indication = null,
+                    onClickLabel = "Choose what the graph shows",
+                    role = Role.Button,
+                    onClick = onXAxis,
+                ),
+        )
     }
 }
+
+/** The readings of one stretch of time between two settings of the clock, and where its x axis starts. */
+private class DriftSeries(
+    val entries: List<DriftEntry>,
+    val fit: DriftFit?,
+    val origin: Long,
+    val bright: Boolean,
+)

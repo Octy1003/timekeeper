@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.setValue
 import java.io.File
 import java.time.DateTimeException
@@ -29,6 +30,21 @@ enum class DriftSource(val key: String, val label: String) {
     }
 }
 
+/** How a reading was taken, for the ones typed in by hand. [Custom] comes with a text of the user's own. */
+enum class DriftMethod(val key: String, val label: String) {
+    Eye("eye", "By eye"),
+    Recording("recording", "By recording"),
+    Display("display", "By displayed value"),
+    Custom("custom", "Custom");
+
+    companion object {
+        fun fromKey(key: String?): DriftMethod? = values().firstOrNull { it.key == key }
+    }
+}
+
+/** What the graph of one timekeeper shows: 0 timeline, 1 custom scope ([fromMs]..[toMs]), 2 compare the stretches. */
+data class DriftGraphView(val mode: Int = 0, val fromMs: Long? = null, val toMs: Long? = null)
+
 /** A clock being watched: the phone itself, a wall clock, a wristwatch… [icon] is a key of [DriftIcons]. */
 data class DriftDevice(
     val id: Long,
@@ -51,7 +67,18 @@ data class DriftEntry(
     val source: DriftSource,
     val calibrated: Boolean,
     val notes: String,
-)
+    /** only for readings typed in by hand */
+    val method: DriftMethod? = null,
+    /** the user's own words when [method] is [DriftMethod.Custom] */
+    val methodText: String = "",
+) {
+    /** "Manual · by eye", "Calibrate"… */
+    fun sourceText(): String {
+        if (source != DriftSource.Manual || method == null) return source.label
+        val how = if (method == DriftMethod.Custom) methodText.ifBlank { "custom" } else method.label.lowercase(Locale.ROOT)
+        return "${source.label} · $how"
+    }
+}
 
 /** The devices and their readings, kept in a file of the app (drift.json) and rewritten at every change. */
 object DriftStore {
@@ -67,6 +94,29 @@ object DriftStore {
     /** The timekeeper whose page is open on the Drift tab, or -1 for the list. Remembered across app starts. */
     var openId by mutableLongStateOf(-1L)
         private set
+
+    private val graphViews = mutableStateMapOf<Long, DriftGraphView>()
+
+    /** Read from the saved settings until it was changed once; reading never writes state, so it is safe while drawing. */
+    fun graphView(deviceId: Long): DriftGraphView {
+        val cached = graphViews[deviceId]
+        if (cached != null) return cached
+        val p = prefs ?: return DriftGraphView()
+        return DriftGraphView(
+            p.getInt("driftMode_$deviceId", 0).coerceIn(0, 2),
+            if (p.contains("driftFrom_$deviceId")) p.getLong("driftFrom_$deviceId", 0L) else null,
+            if (p.contains("driftTo_$deviceId")) p.getLong("driftTo_$deviceId", 0L) else null,
+        )
+    }
+
+    fun setGraphView(deviceId: Long, view: DriftGraphView) {
+        graphViews[deviceId] = view
+        val e = prefs?.edit() ?: return
+        e.putInt("driftMode_$deviceId", view.mode)
+        if (view.fromMs != null) e.putLong("driftFrom_$deviceId", view.fromMs) else e.remove("driftFrom_$deviceId")
+        if (view.toMs != null) e.putLong("driftTo_$deviceId", view.toMs) else e.remove("driftTo_$deviceId")
+        e.apply()
+    }
 
     fun open(id: Long) {
         openId = id
@@ -89,8 +139,14 @@ object DriftStore {
             }
         }
         if (devices.none { it.id == PhoneId }) {
-            devices.add(0, DriftDevice(PhoneId, "This phone", "phone", "", builtIn = true))
+            devices.add(0, DriftDevice(PhoneId, "This device", "phone", "", builtIn = true))
             nextId = max(nextId, PhoneId + 1)
+            save()
+        }
+        // the device itself used to be called "This phone"
+        val self = devices.indexOfFirst { it.id == PhoneId }
+        if (self >= 0 && devices[self].name == "This phone") {
+            devices[self] = devices[self].copy(name = "This device")
             save()
         }
         // reopen the page that was open, if that timekeeper still exists
@@ -121,6 +177,7 @@ object DriftStore {
                     if (o.isNull("err")) null else o.getDouble("err"),
                     DriftSource.fromKey(o.optString("src", "manual")),
                     o.optBoolean("cal", false), o.optString("notes", ""),
+                    DriftMethod.fromKey(o.optString("method", "")), o.optString("mtext", ""),
                 ),
             )
         }
@@ -150,7 +207,8 @@ object DriftStore {
                 JSONObject()
                     .put("id", e.id).put("device", e.deviceId).put("at", e.atMs).put("delta", e.deltaMs)
                     .put("err", e.errorMs ?: JSONObject.NULL)
-                    .put("src", e.source.key).put("cal", e.calibrated).put("notes", e.notes),
+                    .put("src", e.source.key).put("cal", e.calibrated).put("notes", e.notes)
+                    .put("method", e.method?.key ?: "").put("mtext", e.methodText),
             )
         }
         root.put("entries", es)
@@ -190,6 +248,8 @@ object DriftStore {
     fun removeDevice(id: Long) {
         if (id == PhoneId) return
         if (openId == id) open(-1L)
+        graphViews.remove(id)
+        prefs?.edit()?.remove("driftMode_$id")?.remove("driftFrom_$id")?.remove("driftTo_$id")?.apply()
         devices.removeAll { it.id == id }
         entries.removeAll { it.deviceId == id }
         save()
@@ -254,6 +314,7 @@ object DriftStore {
                 DriftEntry(
                     next++, device, o.getLong("at"), delta, err,
                     DriftSource.fromKey(o.optString("src", "manual")), o.optBoolean("cal", false), o.optString("notes", ""),
+                    DriftMethod.fromKey(o.optString("method", "")), o.optString("mtext", ""),
                 ),
             )
         }
@@ -378,6 +439,23 @@ fun driftRateDetailText(fit: DriftFit): String {
         String.format(Locale.ROOT, "%+.2f ± %.2f s/day", ms / 1000.0, err / 1000.0)
     } else {
         String.format(Locale.ROOT, "%+.1f ± %.1f ms/day", ms, err)
+    }
+}
+
+/** "(+900 ± 100) ms/day", always in milliseconds a day, with the error of the slope when it is known. */
+fun driftRateMsText(fit: DriftFit): String {
+    val ms = fit.slopeMsPerDay
+    val err = fit.slopeErrorMsPerDay
+    val m = max(abs(ms), err ?: 0.0)
+    val decimals = when {
+        m >= 100.0 -> 0
+        m >= 10.0 -> 1
+        else -> 2
+    }
+    return if (err == null) {
+        String.format(Locale.ROOT, "%+.${decimals}f ms/day", ms)
+    } else {
+        String.format(Locale.ROOT, "(%+.${decimals}f ± %.${decimals}f) ms/day", ms, err)
     }
 }
 
