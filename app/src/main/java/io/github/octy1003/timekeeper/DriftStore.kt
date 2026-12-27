@@ -1,7 +1,10 @@
 package io.github.octy1003.timekeeper
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.setValue
 import java.io.File
 import java.time.DateTimeException
 import java.time.Instant
@@ -59,9 +62,20 @@ object DriftStore {
 
     private var file: File? = null
     private var nextId = 1L
+    private var prefs: android.content.SharedPreferences? = null
+
+    /** The timekeeper whose page is open on the Drift tab, or -1 for the list. Remembered across app starts. */
+    var openId by mutableLongStateOf(-1L)
+        private set
+
+    fun open(id: Long) {
+        openId = id
+        prefs?.edit()?.putLong("driftOpen", id)?.apply()
+    }
 
     fun init(context: Context) {
         if (file != null) return
+        prefs = context.applicationContext.getSharedPreferences("timekeeper", Context.MODE_PRIVATE)
         val f = File(context.applicationContext.filesDir, "drift.json")
         file = f
         if (f.exists()) {
@@ -79,6 +93,9 @@ object DriftStore {
             nextId = max(nextId, PhoneId + 1)
             save()
         }
+        // reopen the page that was open, if that timekeeper still exists
+        val remembered = prefs?.getLong("driftOpen", -1L) ?: -1L
+        openId = if (devices.any { it.id == remembered }) remembered else -1L
     }
 
     private fun load(text: String) {
@@ -114,13 +131,12 @@ object DriftStore {
         nextId = next
     }
 
-    private fun save() {
-        val f = file ?: return
+    private fun toJson(devs: List<DriftDevice>, ents: List<DriftEntry>): JSONObject {
         val root = JSONObject()
         root.put("v", 1)
         root.put("next", nextId)
         val ds = JSONArray()
-        for (d in devices) {
+        for (d in devs) {
             ds.put(
                 JSONObject()
                     .put("id", d.id).put("name", d.name).put("icon", d.icon)
@@ -129,7 +145,7 @@ object DriftStore {
         }
         root.put("devices", ds)
         val es = JSONArray()
-        for (e in entries) {
+        for (e in ents) {
             es.put(
                 JSONObject()
                     .put("id", e.id).put("device", e.deviceId).put("at", e.atMs).put("delta", e.deltaMs)
@@ -138,6 +154,12 @@ object DriftStore {
             )
         }
         root.put("entries", es)
+        return root
+    }
+
+    private fun save() {
+        val f = file ?: return
+        val root = toJson(devices.toList(), entries.toList())
         try {
             val tmp = File(f.parentFile, "drift.json.tmp")
             tmp.writeText(root.toString())
@@ -167,6 +189,7 @@ object DriftStore {
     /** Removes a device with all its readings. The phone itself stays. */
     fun removeDevice(id: Long) {
         if (id == PhoneId) return
+        if (openId == id) open(-1L)
         devices.removeAll { it.id == id }
         entries.removeAll { it.deviceId == id }
         save()
@@ -186,6 +209,59 @@ object DriftStore {
     fun removeEntry(id: Long) {
         entries.removeAll { it.id == id }
         save()
+    }
+
+    /** The timekeepers with [ids] (all of them when null) and their readings, as the text of a backup file. */
+    fun exportText(ids: Set<Long>?): String {
+        val devs = devices.filter { ids == null || it.id in ids }
+        val keep = devs.map { it.id }.toSet()
+        val root = toJson(devs, entries.filter { it.deviceId in keep })
+        root.put("app", "timekeeper-drift")
+        return root.toString(2)
+    }
+
+    class ImportResult(val devices: Int, val readings: Int)
+
+    /**
+     * Adds the timekeepers of a backup file as NEW timekeepers (nothing existing is touched, so importing the
+     * same file twice gives every timekeeper twice). Throws if the text is not a Timekeeper backup.
+     */
+    fun importText(text: String): ImportResult {
+        val root = JSONObject(text)
+        if (root.optString("app") != "timekeeper-drift") throw IllegalArgumentException("not a Timekeeper drift file")
+        val ds = root.optJSONArray("devices") ?: JSONArray()
+        val es = root.optJSONArray("entries") ?: JSONArray()
+        // read everything first, so a broken file adds nothing
+        val newDevices = ArrayList<DriftDevice>()
+        val oldToNew = HashMap<Long, Long>()
+        var next = nextId
+        for (i in 0 until ds.length()) {
+            val o = ds.getJSONObject(i)
+            val id = next++
+            oldToNew[o.getLong("id")] = id
+            newDevices.add(
+                DriftDevice(id, o.optString("name", "?").ifBlank { "?" }, o.optString("icon", "watch"), o.optString("notes", "")),
+            )
+        }
+        val newEntries = ArrayList<DriftEntry>()
+        for (i in 0 until es.length()) {
+            val o = es.getJSONObject(i)
+            val device = oldToNew[o.getLong("device")] ?: continue
+            val delta = o.getDouble("delta")
+            if (delta.isNaN() || delta.isInfinite()) continue
+            val err = if (o.isNull("err")) null else o.getDouble("err").takeIf { !it.isNaN() && !it.isInfinite() && it >= 0.0 }
+            newEntries.add(
+                DriftEntry(
+                    next++, device, o.getLong("at"), delta, err,
+                    DriftSource.fromKey(o.optString("src", "manual")), o.optBoolean("cal", false), o.optString("notes", ""),
+                ),
+            )
+        }
+        nextId = next
+        devices.addAll(newDevices)
+        entries.addAll(newEntries)
+        save()
+        return ImportResult(newDevices.size, newEntries.size)
     }
 
     /** The readings of one device, oldest first. */

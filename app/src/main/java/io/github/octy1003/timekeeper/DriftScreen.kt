@@ -1,6 +1,9 @@
 package io.github.octy1003.timekeeper
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,7 +33,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.DirectionsCar
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Router
@@ -40,7 +42,9 @@ import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -51,7 +55,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +65,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -72,6 +76,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.time.LocalDate
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -103,16 +108,83 @@ private fun iconFor(key: String): ImageVector = DriftIcons.firstOrNull { it.firs
 private val NameSize = 22.sp
 private val SmallSize = (22f * 0.618f).sp
 
+/** A plus in a circle, in the style of the button under the timezones. */
+@Composable
+private fun AddCircleButton(description: String, onClick: () -> Unit) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        FilledIconButton(
+            onClick = onClick,
+            modifier = Modifier.size(56.dp),
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.primary,
+            ),
+        ) { Icon(Icons.Filled.Add, contentDescription = description) }
+    }
+}
+
+/** What the screens need to move timekeepers in and out of files. */
+private class DriftFiles(
+    val exportAll: () -> Unit,
+    val exportOne: (DriftDevice) -> Unit,
+    val importFile: () -> Unit,
+)
+
+private fun safeFileName(name: String): String {
+    val clean = name.filter { it.isLetterOrDigit() || it == ' ' || it == '-' || it == '_' }.trim().replace(' ', '-')
+    return clean.ifEmpty { "timekeeper" }
+}
+
 /** The Drift tab: the list of timekeepers, and a page for each one. */
 @Composable
 fun DriftScreen(modifier: Modifier = Modifier) {
-    var openId by rememberSaveable { mutableStateOf(-1L) }
-    val device = DriftStore.devices.firstOrNull { it.id == openId }
-    BackHandler(enabled = device != null) { openId = -1L }
+    val context = LocalContext.current
+    // the open page lives in the store, which remembers it across app starts
+    val device = DriftStore.devices.firstOrNull { it.id == DriftStore.openId }
+    BackHandler(enabled = device != null) { DriftStore.open(-1L) }
+
+    // files: the system's own file picker, so the app needs no storage permission
+    var pendingExport by remember { mutableStateOf("") }
+    val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val text = pendingExport
+        pendingExport = ""
+        val ok = try {
+            context.contentResolver.openOutputStream(uri, "wt")?.bufferedWriter()?.use { it.write(text) } != null
+        } catch (e: Exception) {
+            false
+        }
+        Toast.makeText(context, if (ok) "Saved." else "Could not save the file.", Toast.LENGTH_LONG).show()
+    }
+    val opener = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val message = try {
+            val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
+            if (text.length > 20_000_000) throw IllegalArgumentException("too big")
+            val r = DriftStore.importText(text)
+            "Added ${r.devices} timekeepers with ${r.readings} measurements."
+        } catch (e: Exception) {
+            "That is not a Timekeeper drift file."
+        }
+        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+    }
+    val files = remember {
+        DriftFiles(
+            exportAll = {
+                pendingExport = DriftStore.exportText(null)
+                saver.launch("timekeeper-drift-${LocalDate.now()}.json")
+            },
+            exportOne = { d ->
+                pendingExport = DriftStore.exportText(setOf(d.id))
+                saver.launch("${safeFileName(d.name)}-${LocalDate.now()}.json")
+            },
+            importFile = { opener.launch(arrayOf("*/*")) },
+        )
+    }
     if (device == null) {
-        DriftList(modifier, onOpen = { openId = it })
+        DriftList(modifier, files, onOpen = { DriftStore.open(it) })
     } else {
-        DeviceScreen(modifier, device)
+        DeviceScreen(modifier, device, files)
     }
 }
 
@@ -122,7 +194,7 @@ private fun summaryText(sorted: List<DriftEntry>): String {
 }
 
 @Composable
-private fun DriftList(modifier: Modifier, onOpen: (Long) -> Unit) {
+private fun DriftList(modifier: Modifier, files: DriftFiles, onOpen: (Long) -> Unit) {
     var adding by remember { mutableStateOf(false) }
     Column(
         modifier
@@ -160,20 +232,13 @@ private fun DriftList(modifier: Modifier, onOpen: (Long) -> Unit) {
                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = mutedColor())
             }
         }
+        Spacer(Modifier.height(16.dp))
         // new timekeepers are added here (the plus inside a page adds a measurement)
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .clickable { adding = true }
-                .padding(vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.width(36.dp), contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.Add, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            }
-            Spacer(Modifier.width(16.dp))
-            Text("Add a timekeeper", fontSize = SmallSize, fontFamily = CalMono, color = mutedColor())
+        AddCircleButton("Add a timekeeper") { adding = true }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+            TextButton(onClick = files.importFile) { Text("Import") }
+            TextButton(onClick = files.exportAll) { Text("Export all") }
         }
     }
     if (adding) {
@@ -185,7 +250,7 @@ private fun DriftList(modifier: Modifier, onOpen: (Long) -> Unit) {
 }
 
 @Composable
-private fun DeviceScreen(modifier: Modifier, device: DriftDevice) {
+private fun DeviceScreen(modifier: Modifier, device: DriftDevice, files: DriftFiles) {
     val sorted = DriftStore.entriesOf(device.id)
     var editingDevice by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<DriftEntry?>(null) }
@@ -204,24 +269,27 @@ private fun DeviceScreen(modifier: Modifier, device: DriftDevice) {
                 .clip(RoundedCornerShape(16.dp))
                 .clickable(onClickLabel = "Edit this timekeeper") { editingDevice = true }
                 .padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(iconFor(device.icon), contentDescription = null, modifier = Modifier.size(36.dp))
             Spacer(Modifier.width(16.dp))
-            Column(Modifier.weight(1f)) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f, fill = false)) {
                 Text(
                     device.name, fontSize = NameSize, fontFamily = CalMono, fontWeight = FontWeight.Bold,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
-                Text(summaryText(sorted), fontSize = SmallSize, fontFamily = CalMono, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f))
+                Text(
+                    summaryText(sorted), fontSize = SmallSize, fontFamily = CalMono,
+                    textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
+                )
             }
-            Icon(Icons.Filled.Edit, contentDescription = null, tint = mutedColor(), modifier = Modifier.size(18.dp))
         }
         if (device.notes.isNotBlank()) {
             Text(
-                device.notes, fontSize = 13.sp, color = mutedColor(),
+                device.notes, fontSize = 13.sp, color = mutedColor(), textAlign = TextAlign.Center,
                 maxLines = 4, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 52.dp, top = 2.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
             )
         }
         Spacer(Modifier.height(12.dp))
@@ -236,24 +304,13 @@ private fun DeviceScreen(modifier: Modifier, device: DriftDevice) {
         }
         Spacer(Modifier.height(12.dp))
         // the plus sits above the first entry
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .clickable(onClickLabel = "Add a measurement") { creating = true }
-                .padding(vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.width(40.dp), contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.Add, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
-            }
-            Text("Add a measurement", fontSize = SmallSize, fontFamily = CalMono, color = mutedColor())
-        }
+        AddCircleButton("Add a measurement") { creating = true }
+        Spacer(Modifier.height(8.dp))
         for (e in sorted.asReversed()) {
             EntryRow(e, onClick = { editing = e })
         }
     }
-    if (editingDevice) DeviceDialog(device, onDismiss = { editingDevice = false })
+    if (editingDevice) DeviceDialog(device, onDismiss = { editingDevice = false }, onExport = { files.exportOne(device) })
     if (creating) EntryDialog(device, null, onDismiss = { creating = false })
     editing?.let { EntryDialog(device, it, onDismiss = { editing = null }) }
 }
@@ -326,7 +383,7 @@ private fun EditDialog(
 
 /** Name, icon and notes of a timekeeper. [device] null makes a new one ([onSaved] gets its id). */
 @Composable
-private fun DeviceDialog(device: DriftDevice?, onDismiss: () -> Unit, onSaved: (Long) -> Unit = {}) {
+private fun DeviceDialog(device: DriftDevice?, onDismiss: () -> Unit, onSaved: (Long) -> Unit = {}, onExport: (() -> Unit)? = null) {
     var name by remember { mutableStateOf(device?.name ?: "") }
     var icon by remember { mutableStateOf(device?.icon ?: "watch") }
     var notes by remember { mutableStateOf(device?.notes ?: "") }
@@ -361,6 +418,9 @@ private fun DeviceDialog(device: DriftDevice?, onDismiss: () -> Unit, onSaved: (
             minLines = 2,
             modifier = Modifier.fillMaxWidth(),
         )
+        if (device != null && onExport != null) {
+            TextButton(onClick = onExport) { Text("Export this timekeeper") }
+        }
         if (device != null && !device.builtIn) {
             val count = DriftStore.entries.count { it.deviceId == device.id }
             TextButton(onClick = {
