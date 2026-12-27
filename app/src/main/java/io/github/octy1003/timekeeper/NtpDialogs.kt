@@ -87,11 +87,10 @@ internal fun DetailsDialog(sample: NtpSample?, onDismiss: () -> Unit) {
         // Δt as it is now: a step of the phone's clock since the measurement is taken into account, once a second
         val tick by rememberNow()
         val offsetNow = remember(tick, sample) { liveOffsetNs(sample) ?: sample.offsetNs }
-        val deltaMs = Math.floorDiv(-sample.offsetNs + 500_000L, 1_000_000L)
         val stepNs = sample.offsetNs - offsetNow
         Text(sample.host, fontFamily = CalMono, fontWeight = FontWeight.Bold, fontSize = 14.sp)
         Body("Δt = t_phone − t_NTP. Plus means your phone is ahead of the server. Your phone shows t_NTP + Δt.")
-        Fact("Δt", String.format(Locale.ROOT, "%+d ms", deltaMs))
+        Fact("Δt", signedMs(-sample.offsetNs))
         if (stepNs != 0L) {
             // Δt above is what was measured. The phone's clock was set afterwards, which moves the true Δt by the same amount.
             Fact(
@@ -121,9 +120,8 @@ internal fun CalculationDialog(combined: Combined?, onDismiss: () -> Unit) {
             Body("Nothing to calculate yet. Δt appears after the first answers from the servers.")
             return@InfoDialog
         }
-        val deltaMs = Math.floorDiv(-combined.offsetNs + 500_000L, 1_000_000L)
         Body("Δt = t_phone − t_NTP. Plus means your phone is ahead of the servers.")
-        Fact("Δt", String.format(Locale.ROOT, "%+d ms", deltaMs))
+        Fact("Δt", signedMs(-combined.offsetNs))
         Fact("Error", "± ${ms3(combined.errorNs)}")
         Spacer(Modifier.height(4.dp))
         Text("The recipe", fontWeight = FontWeight.Bold, fontSize = 14.sp)

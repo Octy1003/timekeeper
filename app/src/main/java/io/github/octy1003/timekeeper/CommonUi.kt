@@ -38,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -69,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
@@ -79,6 +81,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sign
 import kotlin.math.sin
+import kotlin.math.roundToInt
 
 /** Eyeballed from the mockup. Real specs can replace these in one spot. */
 internal object CalDims {
@@ -242,11 +245,27 @@ internal fun FilmDialog(
     }
     var ms by remember { mutableLongStateOf(nowMs(SystemClock.elapsedRealtimeNanos())) }
     var elapsed by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    // how many frames per second really get drawn (counted over the last second), and the best the display offers
+    var hz by remember { mutableFloatStateOf(0f) }
+    var bestHz by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(Unit) {
+        var windowStart = 0L
+        var frames = 0
         // the time is worked out for the frame (its steady vsync time stamp), not for whenever this code happens to run
         while (true) withFrameNanos { frameNs ->
             ms = nowMs(frameElapsedNs(frameNs))
             elapsed = SystemClock.elapsedRealtime()
+            if (windowStart == 0L) {
+                windowStart = frameNs
+            } else {
+                frames++
+                val span = frameNs - windowStart
+                if (span >= 1_000_000_000L) {
+                    hz = frames * 1e9f / span
+                    windowStart = frameNs
+                    frames = 0
+                }
+            }
         }
     }
     val zone = ClockZone.zone()
@@ -256,6 +275,11 @@ internal fun FilmDialog(
     val hm = String.format(Locale.ROOT, "%02d:%02d", secondOfDay / 3600, secondOfDay % 3600 / 60)
     val sec = String.format(Locale.ROOT, "%02d.%03d", secondOfDay % 60, milli)
     val (errorWhole, errorFrac) = errorPartsNs(errorNs)
+    val hzLabel = when {
+        hz <= 0f -> "… Hz"
+        bestHz - hz > 5f -> "${hz.roundToInt()} Hz · display can do ${bestHz.roundToInt()}"
+        else -> "${hz.roundToInt()} Hz"
+    }
     val ageLabel = if (syncedAtElapsedMs == null) "not synced" else ageText(elapsed - syncedAtElapsedMs) + " ago"
     val topLine = "$hm  ${formatOffset(zone.rules.getOffset(Instant.ofEpochMilli(ms)))}  $ageLabel"
 
@@ -263,6 +287,31 @@ internal fun FilmDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false),
     ) {
+        // Ask for the display's fastest mode (same resolution, highest refresh rate) while this window is open.
+        // It is a request: the system may still choose less, for example with battery saver. The number shown is measured.
+        val dialogView = LocalView.current
+        DisposableEffect(Unit) {
+            try {
+                val window = (dialogView as? DialogWindowProvider)?.window ?: (dialogView.parent as? DialogWindowProvider)?.window
+                val display = dialogView.display
+                if (window != null && display != null) {
+                    val current = display.mode
+                    val best = display.supportedModes
+                        .filter { it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight }
+                        .maxByOrNull { it.refreshRate }
+                    if (best != null) {
+                        bestHz = best.refreshRate
+                        val params = window.attributes
+                        params.preferredDisplayModeId = best.modeId
+                        params.preferredRefreshRate = best.refreshRate
+                        window.attributes = params
+                    }
+                }
+            } catch (e: Exception) {
+                // no window or display to ask: the clock still works at whatever rate the system gives it
+            }
+            onDispose { }
+        }
         val measurer = rememberTextMeasurer()
         val density = LocalDensity.current
         val probe = TextStyle(fontSize = 100.sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp)
@@ -296,6 +345,11 @@ internal fun FilmDialog(
                 Text(
                     "$errorWhole$errorFrac",
                     fontSize = small, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor(),
+                    maxLines = 1, softWrap = false, style = LocalTextStyle.current.copy(letterSpacing = 0.sp),
+                )
+                Text(
+                    hzLabel,
+                    fontSize = (main * 0.236f).sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold, color = mutedColor(),
                     maxLines = 1, softWrap = false, style = LocalTextStyle.current.copy(letterSpacing = 0.sp),
                 )
             }
