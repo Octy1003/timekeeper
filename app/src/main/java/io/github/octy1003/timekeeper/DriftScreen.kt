@@ -57,6 +57,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Switch
+import androidx.compose.material3.TriStateCheckbox
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -68,6 +69,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.CornerRadius
@@ -81,6 +83,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.TextStyle
@@ -206,9 +209,10 @@ fun DriftScreen(modifier: Modifier = Modifier) {
     }
 }
 
-private fun summaryText(sorted: List<DriftEntry>): String {
+private fun summaryText(deviceId: Long, sorted: List<DriftEntry>): String {
     if (sorted.isEmpty()) return "No measurements yet"
-    return "${driftRateText(DriftMath.latestFit(sorted))} • ${driftAgoText(sorted[sorted.size - 1].atMs)}"
+    val picked = DriftStore.include(deviceId).picked(sorted)
+    return "${driftRateText(DriftMath.latestFit(sorted, picked))} • ${driftAgoText(sorted[sorted.size - 1].atMs)}"
 }
 
 @Composable
@@ -246,7 +250,7 @@ private fun DriftList(modifier: Modifier, files: DriftFiles, onOpen: (Long) -> U
                         d.name, fontSize = NameSize, fontFamily = CalMono, fontWeight = FontWeight.Bold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
-                    Text(summaryText(sorted), fontSize = SmallSize, fontFamily = CalMono, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f))
+                    Text(summaryText(d.id, sorted), fontSize = SmallSize, fontFamily = CalMono, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f))
                 }
                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = mutedColor())
             }
@@ -331,7 +335,7 @@ private fun DeviceScreen(modifier: Modifier, device: DriftDevice, files: DriftFi
                     textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    summaryText(sorted), fontSize = SmallSize, fontFamily = CalMono,
+                    summaryText(device.id, sorted), fontSize = SmallSize, fontFamily = CalMono,
                     textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
                 )
             }
@@ -367,8 +371,9 @@ private fun DeviceScreen(modifier: Modifier, device: DriftDevice, files: DriftFi
                     Text("No rate yet", fontSize = 15.sp, fontFamily = CalMono, fontWeight = FontWeight.Bold, color = mutedColor(), textAlign = TextAlign.Center)
                     Text("it needs two points after the clock was set", fontSize = 12.sp, fontFamily = CalMono, color = mutedColor(), textAlign = TextAlign.Center)
                 }
-                if (picked.size < sorted.size) {
-                    Text("using ${picked.size} of ${sorted.size} measurements", fontSize = 12.sp, fontFamily = CalMono, color = mutedColor(), textAlign = TextAlign.Center)
+                val counted = sorted.count { !it.ignored }
+                if (picked.size < counted) {
+                    Text("using ${picked.size} of $counted measurements", fontSize = 12.sp, fontFamily = CalMono, color = mutedColor(), textAlign = TextAlign.Center)
                 }
             }
         }
@@ -392,6 +397,7 @@ private fun DeviceScreen(modifier: Modifier, device: DriftDevice, files: DriftFi
 private fun EntryRow(e: DriftEntry, onClick: () -> Unit) {
     Row(
         Modifier
+            .alpha(if (e.ignored) 0.4f else 1f)
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClickLabel = "Edit this measurement", onClick = onClick)
@@ -403,7 +409,7 @@ private fun EntryRow(e: DriftEntry, onClick: () -> Unit) {
         }
         Column(Modifier.weight(1f)) {
             Text(resultMsText(e.deltaMs, e.errorMs), fontSize = 18.sp, fontFamily = CalMono, fontWeight = FontWeight.Bold)
-            Text("${e.sourceText()} • ${driftDateText(e.atMs)}", fontSize = SmallSize, fontFamily = CalMono, color = mutedColor())
+            Text("${e.sourceText()} • ${driftDateText(e.atMs)}" + if (e.ignored) " • ignored" else "", fontSize = SmallSize, fontFamily = CalMono, color = mutedColor())
             if (e.notes.isNotBlank()) {
                 Text(e.notes, fontSize = 13.sp, color = mutedColor(), maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
@@ -609,6 +615,7 @@ private fun EntryDialog(device: DriftDevice, entry: DriftEntry?, onDismiss: () -
     var errorText by remember { mutableStateOf(entry?.errorMs?.let { plainMs(it) } ?: "") }
     var dateText by remember { mutableStateOf(driftDateFullText(entry?.atMs ?: System.currentTimeMillis())) }
     var calibrated by remember { mutableStateOf(entry?.calibrated ?: false) }
+    var ignored by remember { mutableStateOf(entry?.ignored ?: false) }
     var notes by remember { mutableStateOf(entry?.notes ?: "") }
     var hint by remember { mutableStateOf<String?>(null) }
     var sure by remember { mutableStateOf(false) }
@@ -654,6 +661,7 @@ private fun EntryDialog(device: DriftDevice, entry: DriftEntry?, onDismiss: () -
                         entry?.id ?: 0L, device.id, at, delta, error, source, calibrated, notes.trim(),
                         if (byHand) method else null,
                         if (byHand && method == DriftMethod.Custom) methodText.trim() else "",
+                        ignored,
                     ),
                 )
                 onDismiss()
@@ -744,6 +752,23 @@ private fun EntryDialog(device: DriftDevice, entry: DriftEntry?, onDismiss: () -
             minLines = 2,
             modifier = Modifier.fillMaxWidth(),
         )
+        if (entry != null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .toggleable(value = ignored, role = Role.Switch) { ignored = it }
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Ignore this measurement", fontSize = 14.sp, fontFamily = CalMono)
+                    Text("It stays in the list, dimmed, but is left out of the graph and of every calculation.", fontSize = 12.sp, color = mutedColor())
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(checked = ignored, onCheckedChange = null)
+            }
+        }
         if (entry != null) {
             TextButton(onClick = {
                 if (sure) {
@@ -877,15 +902,22 @@ private fun ValueAxisDialog(device: DriftDevice, onDismiss: () -> Unit) {
     }
 }
 
-/** Which readings count for the rate and the fitted lines. The others stay in the graph, dimmed. */
+/**
+ * Which readings count: all of them, the last few, the last runs, or a list to tick. The ones that don't count are
+ * not drawn in the graph. A run is everything since the clock was last set.
+ */
 @Composable
 private fun IncludeDialog(device: DriftDevice, sorted: List<DriftEntry>, onDismiss: () -> Unit) {
     val current = DriftStore.include(device.id)
     var mode by remember { mutableStateOf(current.mode) }
     var lastText by remember { mutableStateOf(current.last.toString()) }
+    var runsText by remember { mutableStateOf(current.runs.toString()) }
     val off = remember { mutableStateListOf<Long>().apply { addAll(current.off) } }
     val last = lastText.trim().toIntOrNull()
     val lastOk = last != null && last >= 2
+    val runCount = remember(sorted) { liveRuns(sorted) }
+    val runs = runsText.trim().toIntOrNull()
+    val runsOk = runs != null && runs >= 1
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -895,6 +927,18 @@ private fun IncludeDialog(device: DriftDevice, sorted: List<DriftEntry>, onDismi
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 ChoiceRow("All", "Every measurement counts.", mode == 0) { mode = 0 }
+                ChoiceRow("Only the last runs", "A run is everything since the clock was set. One run is the latest one.", mode == 3) { mode = 3 }
+                if (mode == 3) {
+                    OutlinedTextField(
+                        value = runsText,
+                        onValueChange = { runsText = it },
+                        label = { Text("How many runs (at least 1)") },
+                        isError = !runsOk,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 ChoiceRow("Only the last ones", "The newest measurements.", mode == 1) { mode = 1 }
                 if (mode == 1) {
                     OutlinedTextField(
@@ -907,41 +951,77 @@ private fun IncludeDialog(device: DriftDevice, sorted: List<DriftEntry>, onDismi
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                ChoiceRow("Choose them", "Untick the ones to leave out. New measurements count by themselves.", mode == 2) { mode = 2 }
+                ChoiceRow("Choose them", "Untick runs or single measurements. New measurements count by themselves.", mode == 2) { mode = 2 }
                 if (mode == 2) {
                     LazyColumn(Modifier.fillMaxWidth().height(240.dp)) {
-                        items(sorted.asReversed(), key = { it.id }) { e ->
-                            val on = e.id !in off
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .toggleable(value = on, role = Role.Checkbox) { checked ->
-                                        if (checked) off.remove(e.id) else if (e.id !in off) off.add(e.id)
+                        // newest run on top; each run has a box that switches all of its measurements
+                        for ((index, run) in runCount.withIndex().reversed()) {
+                            item(key = "run$index") {
+                                val onCount = run.count { it.id !in off }
+                                val state = when (onCount) {
+                                    0 -> ToggleableState.Off
+                                    run.size -> ToggleableState.On
+                                    else -> ToggleableState.Indeterminate
+                                }
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            if (state == ToggleableState.On) {
+                                                run.forEach { if (it.id !in off) off.add(it.id) }
+                                            } else {
+                                                off.removeAll(run.map { it.id }.toSet())
+                                            }
+                                        }
+                                        .padding(top = 8.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    TriStateCheckbox(state = state, onClick = null, colors = CheckboxDefaults.colors(uncheckedColor = mutedColor()))
+                                    Spacer(Modifier.width(8.dp))
+                                    Column {
+                                        Text("Run ${index + 1}", fontFamily = CalMono, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                        Text("since ${driftDateText(run[0].atMs)} · ${run.size} measurements", fontSize = 12.sp, color = mutedColor())
                                     }
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Checkbox(checked = on, onCheckedChange = null, colors = CheckboxDefaults.colors(uncheckedColor = mutedColor()))
-                                Spacer(Modifier.width(8.dp))
-                                Column {
-                                    Text(resultMsText(e.deltaMs, e.errorMs), fontFamily = CalMono, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                    Text(driftDateText(e.atMs), fontSize = 12.sp, color = mutedColor())
+                                }
+                            }
+                            items(run.asReversed(), key = { it.id }) { e ->
+                                val on = e.id !in off
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .toggleable(value = on, role = Role.Checkbox) { checked ->
+                                            if (checked) off.remove(e.id) else if (e.id !in off) off.add(e.id)
+                                        }
+                                        .padding(start = 24.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(checked = on, onCheckedChange = null, colors = CheckboxDefaults.colors(uncheckedColor = mutedColor()))
+                                    Spacer(Modifier.width(8.dp))
+                                    Column {
+                                        Text(resultMsText(e.deltaMs, e.errorMs), fontFamily = CalMono, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                        Text(driftDateText(e.atMs), fontSize = 12.sp, color = mutedColor())
+                                    }
                                 }
                             }
                         }
                     }
                 }
                 Text(
-                    "The measurements that don't count stay in the graph, dimmed. They are not used for the rate or the fitted lines.",
+                    "The measurements that don't count are left out of the graph, the rate and the lines. " +
+                        "Ignored measurements (set in a measurement's own dialog) never count and are not listed here.",
                     fontSize = 12.sp, color = mutedColor(),
                 )
             }
         },
         confirmButton = {
             TextButton(
-                enabled = mode != 1 || lastOk,
+                enabled = (mode != 1 || lastOk) && (mode != 3 || runsOk),
                 onClick = {
-                    DriftStore.setInclude(device.id, DriftInclude(mode, if (lastOk) last!! else current.last, off.toSet()))
+                    DriftStore.setInclude(
+                        device.id,
+                        DriftInclude(mode, if (lastOk) last!! else current.last, off.toSet(), if (runsOk) runs!! else current.runs),
+                    )
                     onDismiss()
                 },
             ) { Text("Save") }
@@ -976,7 +1056,7 @@ private fun tickText(v: Double, step: Double, signed: Boolean): String {
  * Δt of a clock over time: a dot for every reading with its error as a faint pill, and a line for each stretch
  * between two settings of the clock. A reading taken right after setting the clock is a dot in a ring.
  * [view] picks what the axes show (see [DriftGraphView]); tapping the x axis or the y axis asks for another one.
- * Readings that are not in [picked] are dimmed and don't count for the lines.
+ * Only the readings in [picked] are drawn; the others (not chosen, or ignored) are left out altogether.
  */
 @Composable
 private fun DriftChart(
@@ -1017,14 +1097,16 @@ private fun DriftChart(
 
             // one series for every stretch between two settings of the clock
             val series = ArrayList<DriftSeries>()
-            val stretches = DriftMath.segments(entries)
+            // the stretches are found among all the readings, so an ignored "time was set" still ends the one before it
+            val stretches = DriftMath.segments(entries).map { run -> run.filter { it.id in picked } }.filter { it.isNotEmpty() }
+            val counted = stretches.flatten()
             for ((k, seg) in stretches.withIndex()) {
                 val shown = if (custom) seg.filter { it.atMs >= rangeFrom!! && it.atMs <= rangeTo!! } else seg
                 series.add(
                     DriftSeries(
                         shown,
-                        DriftMath.fit(seg.filter { it.id in picked }),
-                        origin = if (compare) seg[0].atMs else if (custom) rangeFrom!! else (entries.firstOrNull()?.atMs ?: 0L),
+                        DriftMath.fit(seg),
+                        origin = if (compare) seg[0].atMs else if (custom) rangeFrom!! else (counted.firstOrNull()?.atMs ?: 0L),
                         bright = !compare || k == stretches.size - 1,
                         base = if (relative) seg[0].deltaMs else 0.0,
                         baseId = seg[0].id,
@@ -1038,7 +1120,7 @@ private fun DriftChart(
             val spanMs: Long = when {
                 custom -> rangeTo!! - rangeFrom!!
                 compare -> series.maxOfOrNull { s -> (s.entries.lastOrNull()?.atMs ?: s.origin) - s.origin } ?: 1L
-                else -> if (entries.isEmpty()) 1L else entries[entries.size - 1].atMs - entries[0].atMs
+                else -> if (counted.isEmpty()) 1L else counted[counted.size - 1].atMs - counted[0].atMs
             }.coerceAtLeast(1L)
             val unitMs: Double
             val unitName: String
@@ -1137,7 +1219,7 @@ private fun DriftChart(
             }
 
             if (visible.isEmpty()) {
-                val text = if (entries.isEmpty()) "no measurements yet" else "nothing in this time range"
+                val text = if (entries.isEmpty()) "no measurements yet" else if (counted.isEmpty()) "no measurements selected" else "nothing in this time range"
                 val note = measurer.measure(text, tickStyle)
                 drawText(note, topLeft = Offset(left + (right - left - note.size.width) / 2f, top + (bottom - top - note.size.height) / 2f))
                 return@Canvas

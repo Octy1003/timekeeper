@@ -59,16 +59,28 @@ data class DriftGraphView(
 
 /**
  * Which readings of a timekeeper count for its rate and fitted lines. [mode] 0 all of them, 1 only the last [last],
- * 2 all except the ones in [off]. The ones that don't count stay in the graph, dimmed.
+ * 2 all except the ones in [off], 3 only the readings of the last [runs] runs. The ones that don't count are
+ * hidden from the graph.
  */
-data class DriftInclude(val mode: Int = 0, val last: Int = 5, val off: Set<Long> = emptySet()) {
-    /** the ids of the readings that count; [sorted] is oldest first */
-    fun picked(sorted: List<DriftEntry>): Set<Long> = when (mode) {
-        1 -> sorted.takeLast(last.coerceAtLeast(1)).map { it.id }.toSet()
-        2 -> sorted.filter { it.id !in off }.map { it.id }.toSet()
-        else -> sorted.map { it.id }.toSet()
+data class DriftInclude(val mode: Int = 0, val last: Int = 5, val off: Set<Long> = emptySet(), val runs: Int = 1) {
+    /**
+     * The ids of the readings that count; [sorted] is oldest first. Ignored readings never count.
+     * A run is the stretch since the clock was last set. An ignored reading that set the clock still ends the run before it.
+     */
+    fun picked(sorted: List<DriftEntry>): Set<Long> {
+        val live = sorted.filter { !it.ignored }
+        return when (mode) {
+            1 -> live.takeLast(last.coerceAtLeast(1)).map { it.id }.toSet()
+            2 -> live.filter { it.id !in off }.map { it.id }.toSet()
+            3 -> liveRuns(sorted).takeLast(runs.coerceAtLeast(1)).flatten().map { it.id }.toSet()
+            else -> live.map { it.id }.toSet()
+        }
     }
 }
+
+/** The runs of [sorted] (oldest first) without the ignored readings; a run with nothing left is dropped. */
+fun liveRuns(sorted: List<DriftEntry>): List<List<DriftEntry>> =
+    DriftMath.segments(sorted).map { run -> run.filter { !it.ignored } }.filter { it.isNotEmpty() }
 
 /** A clock being watched: the phone itself, a wall clock, a wristwatch… [icon] is a key of [DriftIcons]. */
 data class DriftDevice(
@@ -96,6 +108,8 @@ data class DriftEntry(
     val method: DriftMethod? = null,
     /** the user's own words when [method] is [DriftMethod.Custom] */
     val methodText: String = "",
+    /** left out of the graph and of every calculation, but kept in the list */
+    val ignored: Boolean = false,
 ) {
     /** "Manual · by eye", "Calibrate"… */
     fun sourceText(): String {
@@ -145,7 +159,12 @@ object DriftStore {
         if (cached != null) return cached
         val p = prefs ?: return DriftInclude()
         val off = (p.getString("driftOff_$deviceId", "") ?: "").split(",").mapNotNull { it.toLongOrNull() }.toSet()
-        return DriftInclude(p.getInt("driftInc_$deviceId", 0).coerceIn(0, 2), p.getInt("driftLast_$deviceId", 5).coerceAtLeast(1), off)
+        return DriftInclude(
+            p.getInt("driftInc_$deviceId", 0).coerceIn(0, 3),
+            p.getInt("driftLast_$deviceId", 5).coerceAtLeast(1),
+            off,
+            p.getInt("driftRuns_$deviceId", 1).coerceAtLeast(1),
+        )
     }
 
     fun setInclude(deviceId: Long, value: DriftInclude) {
@@ -153,6 +172,7 @@ object DriftStore {
         prefs?.edit()
             ?.putInt("driftInc_$deviceId", value.mode)
             ?.putInt("driftLast_$deviceId", value.last)
+            ?.putInt("driftRuns_$deviceId", value.runs)
             ?.putString("driftOff_$deviceId", value.off.joinToString(","))
             ?.apply()
     }
@@ -229,6 +249,7 @@ object DriftStore {
                     DriftSource.fromKey(o.optString("src", "manual")),
                     o.optBoolean("cal", false), o.optString("notes", ""),
                     DriftMethod.fromKey(o.optString("method", "")), o.optString("mtext", ""),
+                    o.optBoolean("ign", false),
                 ),
             )
         }
@@ -259,7 +280,7 @@ object DriftStore {
                     .put("id", e.id).put("device", e.deviceId).put("at", e.atMs).put("delta", e.deltaMs)
                     .put("err", e.errorMs ?: JSONObject.NULL)
                     .put("src", e.source.key).put("cal", e.calibrated).put("notes", e.notes)
-                    .put("method", e.method?.key ?: "").put("mtext", e.methodText),
+                    .put("method", e.method?.key ?: "").put("mtext", e.methodText).put("ign", e.ignored),
             )
         }
         root.put("entries", es)
@@ -304,7 +325,7 @@ object DriftStore {
         prefs?.edit()
             ?.remove("driftMode_$id")?.remove("driftFrom_$id")?.remove("driftTo_$id")
             ?.remove("driftYMode_$id")?.remove("driftYLo_$id")?.remove("driftYHi_$id")
-            ?.remove("driftInc_$id")?.remove("driftLast_$id")?.remove("driftOff_$id")
+            ?.remove("driftInc_$id")?.remove("driftLast_$id")?.remove("driftOff_$id")?.remove("driftRuns_$id")
             ?.apply()
         devices.removeAll { it.id == id }
         entries.removeAll { it.deviceId == id }
@@ -371,6 +392,7 @@ object DriftStore {
                     next++, device, o.getLong("at"), delta, err,
                     DriftSource.fromKey(o.optString("src", "manual")), o.optBoolean("cal", false), o.optString("notes", ""),
                     DriftMethod.fromKey(o.optString("method", "")), o.optString("mtext", ""),
+                    o.optBoolean("ign", false),
                 ),
             )
         }
@@ -462,7 +484,7 @@ object DriftMath {
 
     /** The fit of the latest stretch that has one: that is the clock's drift as it is now. */
     fun latestFit(sorted: List<DriftEntry>, picked: Set<Long>? = null): DriftFit? =
-        segments(sorted).mapNotNull { seg -> fit(if (picked == null) seg else seg.filter { it.id in picked }) }.lastOrNull()
+        segments(sorted).mapNotNull { seg -> fit(if (picked == null) seg.filter { !it.ignored } else seg.filter { it.id in picked }) }.lastOrNull()
 }
 
 // ---- text ---------------------------------------------------------------------------------------------
