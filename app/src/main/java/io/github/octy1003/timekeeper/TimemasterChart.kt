@@ -1,5 +1,8 @@
 package io.github.octy1003.timekeeper
 
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -9,6 +12,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -21,7 +25,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -47,6 +54,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -57,6 +65,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -82,15 +93,26 @@ class HistModel(
     val excluded: IntArray,
     /** the average error of those left-out answers, in seconds */
     val meanErrExcluded: DoubleArray,
-    /** the same data as a smooth curve, in "answers per column", sampled evenly from lo to hi */
+    /** the answers the estimate used as a smooth curve, in "answers per column", sampled evenly from lo to hi */
     val curve: DoubleArray,
+    /** the same for every answer, used or not (the dimmed line) */
+    val curveAll: DoubleArray,
     val yTop: Double,
     val yStep: Double,
     val xStep: Double,
     val n: Int,
     /** how many of the [n] answers the estimate used */
     val nUsed: Int = 0,
-)
+    /** true when the x axis was fixed by the user: answers outside it are not drawn */
+    val custom: Boolean = false,
+) {
+    /** The column an answer with this Δt falls in, or -1 when it is outside a fixed x range. */
+    fun columnOf(v: Double): Int {
+        val bins = counts.size
+        if (custom && (v < lo || v > hi)) return -1
+        return ((v - lo) / binWidth).toInt().coerceIn(0, bins - 1)
+    }
+}
 
 object HistMath {
     // The list goes far beyond what a healthy phone needs. A clock that is a day or years off (or a server that
@@ -112,15 +134,31 @@ object HistMath {
      * used fits. The dots of the left-out answers always fit, their error bars may reach past the edge.
      * [used] says for every answer whether the estimate used it.
      */
-    fun build(values: DoubleArray, errors: DoubleArray, used: BooleanArray, requestedBin: Double, fitErrors: Boolean): HistModel {
+    fun build(
+        values: DoubleArray,
+        errors: DoubleArray,
+        used: BooleanArray,
+        requestedBin: Double,
+        fitErrors: Boolean,
+        rangeFrom: Double? = null,
+        rangeTo: Double? = null,
+    ): HistModel {
         if (values.isEmpty()) {
-            return HistModel(-0.05, 0.05, 0.01, IntArray(10), DoubleArray(10), IntArray(10), DoubleArray(10), DoubleArray(0), 5.0, 1.0, 0.05, 0, 0)
+            return HistModel(-0.05, 0.05, 0.01, IntArray(10), DoubleArray(10), IntArray(10), DoubleArray(10), DoubleArray(0), DoubleArray(0), 5.0, 1.0, 0.05, 0, 0)
         }
+        val custom = rangeFrom != null && rangeTo != null && rangeFrom < rangeTo
         val minV = values.min()
         val maxV = values.max()
         val range = max(maxV - minV, 0.001)
         var bw = requestedBin
-        if (bw <= 0.0 || range / bw > 80) {
+        if (custom) {
+            // a fixed range: the columns are fitted to it, and nothing outside it is drawn
+            val span = rangeTo!! - rangeFrom!!
+            if (bw <= 0.0 || span / bw > 80) {
+                bw = NiceSeconds.firstOrNull { it >= span / 20 } ?: NiceSeconds.last()
+                if (span / bw > 80) bw = NiceSeconds.firstOrNull { it >= span / 80 } ?: NiceSeconds.last()
+            }
+        } else if (bw <= 0.0 || range / bw > 80) {
             // A few wild answers must not decide the width of every column: fit the middle 90% of the answers,
             // and only if that would need more than 80 columns across the whole range, make the columns wider.
             val core = if (values.size >= 20) {
@@ -132,10 +170,10 @@ object HistMath {
             bw = NiceSeconds.firstOrNull { it >= core / 20 } ?: NiceSeconds.last()
             if (range / bw > 80) bw = NiceSeconds.firstOrNull { it >= range / 80 } ?: NiceSeconds.last()
         }
-        var lo = floor(minV / bw) * bw - bw
-        var hi = ceil(maxV / bw) * bw + bw
-        var bins = ((hi - lo) / bw).roundToInt()
-        while (bins < 6) {
+        var lo = if (custom) floor(rangeFrom!! / bw) * bw else floor(minV / bw) * bw - bw
+        var hi = if (custom) ceil(rangeTo!! / bw) * bw else ceil(maxV / bw) * bw + bw
+        var bins = max(((hi - lo) / bw).roundToInt(), 1)
+        while (!custom && bins < 6) {
             lo -= bw
             hi += bw
             bins += 2
@@ -145,6 +183,7 @@ object HistMath {
         val errorSum = DoubleArray(bins)
         val errorSumEx = DoubleArray(bins)
         for (i in values.indices) {
+            if (custom && (values[i] < lo || values[i] > hi)) continue
             val bin = ((values[i] - lo) / bw).toInt().coerceIn(0, bins - 1)
             if (used[i]) {
                 counts[bin]++
@@ -156,7 +195,7 @@ object HistMath {
         }
         var meanErr = DoubleArray(bins) { if (counts[it] > 0) errorSum[it] / counts[it] else 0.0 }
         var meanErrExcluded = DoubleArray(bins) { if (excluded[it] > 0) errorSumEx[it] / excluded[it] else 0.0 }
-        if (fitErrors) {
+        if (fitErrors && !custom) {
             // every error bar is centered on its column and reaches meanErr to both sides
             var needLo = lo
             var needHi = hi
@@ -189,22 +228,30 @@ object HistMath {
             }
         }
         // Each answer becomes a small bell (as wide as a column); their sum is the smooth curve.
+        // The bright curve is made of the answers the estimate used, the dimmed one of all of them.
         val curve = DoubleArray(CurvePoints)
+        val curveAll = DoubleArray(CurvePoints)
         val norm = 1.0 / sqrt(2.0 * Math.PI)
         for (j in 0 until CurvePoints) {
             val x = lo + (hi - lo) * j / (CurvePoints - 1)
             var sum = 0.0
-            for (v in values) {
-                val z = (x - v) / bw
-                if (abs(z) < 4.0) sum += exp(-0.5 * z * z)
+            var sumUsed = 0.0
+            for (i in values.indices) {
+                val z = (x - values[i]) / bw
+                if (abs(z) < 4.0) {
+                    val bell = exp(-0.5 * z * z)
+                    sum += bell
+                    if (used[i]) sumUsed += bell
+                }
             }
-            curve[j] = sum * norm
+            curve[j] = sumUsed * norm
+            curveAll[j] = sum * norm
         }
-        val yMax = max(max(counts.max(), excluded.max()).toDouble(), curve.max()) * 1.15
+        val yMax = max(max(counts.max(), excluded.max()).toDouble(), curveAll.max()) * 1.15
         val yStep = NiceCounts.firstOrNull { yMax / it <= 5 } ?: NiceCounts.last()
         val yTop = max(ceil(yMax / yStep) * yStep, yStep)
         val xStep = NiceSeconds.firstOrNull { (hi - lo) / it <= 6 } ?: NiceSeconds.last()
-        return HistModel(lo, hi, bw, counts, meanErr, excluded, meanErrExcluded, curve, yTop, yStep, xStep, values.size, used.count { it })
+        return HistModel(lo, hi, bw, counts, meanErr, excluded, meanErrExcluded, curve, curveAll, yTop, yStep, xStep, values.size, used.count { it }, custom)
     }
 }
 
@@ -296,15 +343,24 @@ internal fun HistogramChart(model: HistModel, style: Int, onBins: () -> Unit, on
             if (model.n == 0) {
                 val note = measurer.measure("waiting for answers…", tickStyle)
                 drawText(note, topLeft = Offset(left + (plotW - note.size.width) / 2f, top + (plotH - note.size.height) / 2f))
-            } else if (style == 0) {
-                val path = Path()
-                for (j in model.curve.indices) {
-                    val x = left + plotW * j / (model.curve.size - 1)
-                    val y = yOf(model.curve[j])
-                    if (j == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                }
-                drawPath(path, ink, style = Stroke(3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
             } else {
+                if (style == 0 || style == 3) {
+                    fun curvePath(values: DoubleArray): Path {
+                        val path = Path()
+                        for (j in values.indices) {
+                            val x = left + plotW * j / (values.size - 1)
+                            val y = yOf(values[j])
+                            if (j == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                        }
+                        return path
+                    }
+                    val lineStroke = Stroke(3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    // dimmed: every answer. Bright: only those the estimate used. Same line when nothing was left out.
+                    if (model.nUsed < model.n) drawPath(curvePath(model.curveAll), ink.copy(alpha = 0.3f), style = lineStroke)
+                    if (model.nUsed > 0) drawPath(curvePath(model.curve), ink, style = lineStroke)
+                }
+            }
+            if (model.n > 0 && style != 0) {
                 val dotRadius = 4.5.dp.toPx()
                 // with error bars, each dot has a pill behind it, as long as the average error of the answers in its column (± both ways)
                 if (style == 2) clipRect(left = left, top = 0f, right = right + 12.dp.toPx(), bottom = size.height) {
@@ -427,10 +483,15 @@ internal fun ChartPanel(
     val data = remember(version, scope) { Timemaster.snapshot(scope) }
     val binMs = Timemaster.histBinMs
     val style = Timemaster.histStyle
-    val model = remember(data, binMs, style) { HistMath.build(data.deltas, data.errors, data.used, binMs / 1000.0, style == 2) }
+    val rangeFrom = Timemaster.histRangeFromMs
+    val rangeTo = Timemaster.histRangeToMs
+    val model = remember(data, binMs, style, rangeFrom, rangeTo) {
+        HistMath.build(data.deltas, data.errors, data.used, binMs / 1000.0, style == 2, rangeFrom?.div(1000.0), rangeTo?.div(1000.0))
+    }
     // the dot that was tapped, with its answers as they were at that moment
     var tapped by remember { mutableStateOf<DotInfo?>(null) }
     var showFilter by remember { mutableStateOf(false) }
+    var showLog by remember { mutableStateOf(false) }
     val names = if (scope == null) {
         Timemaster.enabledServers.joinToString("   •   ") { it.host } + "   •"
     } else {
@@ -459,29 +520,39 @@ internal fun ChartPanel(
             HistogramChart(
                 model, style, onBins, onStyle,
                 onDot = { column, leftOut ->
-                    val bins = model.counts.size
-                    fun columnOf(v: Double) = ((v - model.lo) / model.binWidth).toInt().coerceIn(0, bins - 1)
-                    val answers = data.points.filterIndexed { k, _ -> columnOf(data.deltas[k]) == column && data.used[k] == !leftOut }
+                    val answers = data.points.filterIndexed { k, _ -> model.columnOf(data.deltas[k]) == column && data.used[k] == !leftOut }
                     val from = model.lo + column * model.binWidth
                     tapped = DotInfo(from, from + model.binWidth, leftOut, answers)
                 },
                 modifier = Modifier.fillMaxSize(),
             )
-            // top right: how many answers are in the diagram and how many of them the estimate used. Tap for the filters.
-            Text(
-                "${model.n} ${if (model.n == 1) "measurement" else "measurements"} · ${model.nUsed} used",
-                fontSize = 12.sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold,
-                color = if (Timemaster.filterActive) MaterialTheme.colorScheme.primary else mutedColor(),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(onClickLabel = "Filter the answers") { showFilter = true }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-            )
+            // top right: how many answers are in the diagram (tap: the full log) and how many of them the estimate used (tap: the rules)
+            Row(Modifier.align(Alignment.TopEnd), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "${model.n} ${if (model.n == 1) "measurement" else "measurements"}",
+                    fontSize = 12.sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold,
+                    color = mutedColor(),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClickLabel = "Show all the measurements") { showLog = true }
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                )
+                Text("·", fontSize = 12.sp, fontFamily = CalMono, color = mutedColor())
+                Text(
+                    "${model.nUsed} used",
+                    fontSize = 12.sp, fontFamily = CalMono, fontWeight = FontWeight.SemiBold,
+                    color = if (Timemaster.filterActive) MaterialTheme.colorScheme.primary else mutedColor(),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClickLabel = "Filter the answers") { showFilter = true }
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                )
+            }
         }
     }
     tapped?.let { DotDialog(it, onDismiss = { tapped = null }) }
     if (showFilter) FilterDialog(onDismiss = { showFilter = false })
+    if (showLog) LogDialog(scope, data.points, onDismiss = { showLog = false })
 }
 
 /** Text that scrolls past with faded ends when it is too long, and stays still (no fade) when it fits. */
@@ -546,6 +617,85 @@ private fun ScopeRow(title: String, note: String?, selected: Boolean, onClick: (
             if (note != null) Text(note, fontSize = 12.sp, color = mutedColor())
         }
     }
+}
+
+private val LogTime: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss", Locale.ROOT).withZone(ZoneOffset.UTC)
+
+private fun csvText(points: List<TmPoint>): String {
+    val sb = StringBuilder("time_utc,server,delta_ms,error_ms,used,reason\n")
+    for (p in points) {
+        val reason = (p.reason ?: "").replace("\"", "\"\"")
+        sb.append(Instant.ofEpochMilli(p.atMs)).append(',')
+            .append(p.host).append(',')
+            .append(String.format(Locale.ROOT, "%.3f", p.deltaSec * 1000)).append(',')
+            .append(String.format(Locale.ROOT, "%.3f", p.errorSec * 1000)).append(',')
+            .append(p.used).append(",\"").append(reason).append("\"\n")
+    }
+    return sb.toString()
+}
+
+/** Every answer kept, newest first, with a button to save them all as a CSV file. */
+@Composable
+internal fun LogDialog(scope: String?, points: List<TmPoint>, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val newestFirst = remember(points) { points.sortedByDescending { it.atMs } }
+    val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val ok = try {
+            context.contentResolver.openOutputStream(uri, "wt")?.bufferedWriter()?.use { it.write(csvText(newestFirst.asReversed())) } != null
+        } catch (e: Exception) {
+            false
+        }
+        Toast.makeText(context, if (ok) "Saved." else "Could not save the file.", Toast.LENGTH_LONG).show()
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurface,
+        title = { Text("${points.size} measurements") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    (if (scope == null) "From all servers" else "From $scope") +
+                        ", newest first. Hollow dots in the diagram are the ones marked as left out. " +
+                        "The newest ${Timemaster.HISTORY_MAX} are kept, and they are lost when the app closes.",
+                    fontSize = 12.sp, color = mutedColor(),
+                )
+                if (newestFirst.isEmpty()) {
+                    Text("Nothing yet.", color = mutedColor())
+                } else {
+                    LazyColumn(Modifier.fillMaxWidth().height(360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(newestFirst) { p ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(p.host, fontFamily = CalMono, fontSize = 13.sp, maxLines = 1)
+                                    val why = if (!p.used) " · left out: ${p.reason ?: "it didn't agree with most of the others"}" else ""
+                                    Text(
+                                        "± ${String.format(Locale.ROOT, "%.1f ms", p.errorSec * 1000)} · ${LogTime.format(Instant.ofEpochMilli(p.atMs))} UTC$why",
+                                        fontSize = 12.sp, color = mutedColor(),
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    String.format(Locale.ROOT, "%+.1f ms", p.deltaSec * 1000),
+                                    fontFamily = CalMono, fontWeight = FontWeight.Bold, fontSize = 14.sp,
+                                    color = if (p.used) MaterialTheme.colorScheme.onSurface else mutedColor(),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        dismissButton = {
+            TextButton(
+                onClick = { saver.launch("timemaster-log.csv") },
+                enabled = newestFirst.isNotEmpty(),
+            ) { Text("Export CSV") }
+        },
+    )
 }
 
 private fun numberText(v: Double?): String =
@@ -648,7 +798,11 @@ internal fun FilterDialog(onDismiss: () -> Unit) {
 @Composable
 internal fun BinsDialog(onDismiss: () -> Unit) {
     val choices = listOf(0 to "Auto", 1 to "1 ms", 5 to "5 ms", 10 to "10 ms", 50 to "50 ms", 100 to "100 ms", 500 to "500 ms", 1000 to "1 s")
-    InfoDialog("Width of a column", onDismiss) {
+    var from by remember { mutableStateOf(numberText(Timemaster.histRangeFromMs)) }
+    var to by remember { mutableStateOf(numberText(Timemaster.histRangeToMs)) }
+    fun applyRange() = Timemaster.selectHistRange(parseNumber(from), parseNumber(to))
+    InfoDialog("Columns and range", onDismiss) {
+        Text("Width of a column", fontWeight = FontWeight.Bold, fontSize = 14.sp)
         choices.forEach { (ms, label) ->
             ScopeRow(label, null, Timemaster.histBinMs == ms) {
                 Timemaster.selectHistBinMs(ms)
@@ -661,14 +815,47 @@ internal fun BinsDialog(onDismiss: () -> Unit) {
             fontSize = 12.sp,
             color = mutedColor(),
         )
+        Spacer(Modifier.height(4.dp))
+        Text("Range of the x axis", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = from,
+                onValueChange = { from = it; applyRange() },
+                label = { Text("From (ms)") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedTextField(
+                value = to,
+                onValueChange = { to = it; applyRange() },
+                label = { Text("To (ms)") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Text(
+            if (Timemaster.histRangeFromMs != null) "The x axis is fixed. Answers outside it are not drawn, but they still count for the Δt."
+            else "Fill in both boxes to fix the x axis to that Δt range. Leave them empty (or with From below To) for a range that fits the data.",
+            fontSize = 12.sp,
+            color = mutedColor(),
+        )
+        if (from.isNotEmpty() || to.isNotEmpty()) {
+            TextButton(onClick = { from = ""; to = ""; applyRange() }) { Text("Back to auto") }
+        }
     }
 }
 
 @Composable
 internal fun StyleDialog(onDismiss: () -> Unit) {
     InfoDialog("Draw the answers as…", onDismiss) {
-        ScopeRow("A continuous line", "Every answer is a small bell, and the curve is their sum.", Timemaster.histStyle == 0) {
+        ScopeRow("A continuous line", "Every answer is a small bell, and the curve is their sum. A dimmed line adds the answers that were left out.", Timemaster.histStyle == 0) {
             Timemaster.selectHistStyle(0)
+            onDismiss()
+        }
+        ScopeRow("A continuous line with dots", "The line, and the dot of every column on it. No error bars.", Timemaster.histStyle == 3) {
+            Timemaster.selectHistStyle(3)
             onDismiss()
         }
         ScopeRow("Dots", "One dot per column, as high as the number of answers in it.", Timemaster.histStyle == 1) {

@@ -178,8 +178,13 @@ object Timemaster {
     /** How wide one column of the histogram is, in ms. 0 picks a width that fits the data. */
     var histBinMs by mutableIntStateOf(0)
         private set
-    /** 0: a continuous line, 1: dots, 2: dots with error bars */
+    /** 0: a continuous line, 1: dots, 2: dots with error bars, 3: a continuous line with dots */
     var histStyle by mutableIntStateOf(0)
+        private set
+    /** A fixed range of the x axis, in ms (both set, from < to), or null for a range that fits the data. */
+    var histRangeFromMs by mutableStateOf<Double?>(null)
+        private set
+    var histRangeToMs by mutableStateOf<Double?>(null)
         private set
     /** Counts up whenever an answer is added or the data is cleared, so screens know to redraw. */
     var historyVersion by mutableIntStateOf(0)
@@ -241,8 +246,14 @@ object Timemaster {
         useMajority = p.getBoolean("tmMajority", true)
         displayIntervalMs = p.getInt("tmDisplayMs", 5000).coerceAtLeast(0)
         histBinMs = p.getInt("tmBinMs", 0).coerceAtLeast(0)
-        histStyle = if (p.contains("tmHistStyle")) p.getInt("tmHistStyle", 0).coerceIn(0, 2)
+        histStyle = if (p.contains("tmHistStyle")) p.getInt("tmHistStyle", 0).coerceIn(0, 3)
         else if (p.getBoolean("tmHistLine", true)) 0 else 1
+        val rangeFrom = p.getString("tmRangeFrom", null)?.toDoubleOrNull()
+        val rangeTo = p.getString("tmRangeTo", null)?.toDoubleOrNull()
+        if (rangeFrom != null && rangeTo != null && rangeFrom.isFinite() && rangeTo.isFinite() && rangeFrom < rangeTo) {
+            histRangeFromMs = rangeFrom
+            histRangeToMs = rangeTo
+        }
         val saved = p.getString("tmServers", null)
         servers.clear()
         if (saved == null) {
@@ -376,8 +387,19 @@ object Timemaster {
     }
 
     fun selectHistStyle(value: Int) {
-        histStyle = value.coerceIn(0, 2)
+        histStyle = value.coerceIn(0, 3)
         prefs?.edit()?.putInt("tmHistStyle", histStyle)?.apply()
+    }
+
+    /** Fixes the x axis of the histogram to [fromMs]..[toMs]. Anything that isn't a proper range switches it back to auto. */
+    fun selectHistRange(fromMs: Double?, toMs: Double?) {
+        val ok = fromMs != null && toMs != null && fromMs.isFinite() && toMs.isFinite() && fromMs < toMs
+        histRangeFromMs = if (ok) fromMs else null
+        histRangeToMs = if (ok) toMs else null
+        prefs?.edit()
+            ?.putString("tmRangeFrom", histRangeFromMs?.toString())
+            ?.putString("tmRangeTo", histRangeToMs?.toString())
+            ?.apply()
     }
 
     /** Δt and error (both in seconds) of the kept answers, from one server or (null) from all of them. */
