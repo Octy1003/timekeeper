@@ -184,6 +184,31 @@ object ServerLists {
         Timemaster.listsChanged()
     }
 
+    /** Favorites back to the default servers. What was only in Favorites and isn't a default is removed. */
+    fun resetFavorites() {
+        val defaults = Timemaster.defaultHosts()
+        val fav = favorites()
+        val old = fav.hosts.toList()
+        defaults.forEach { Timemaster.ensureServer(it, enabled = true, favorite = false) }
+        fav.hosts.clear()
+        fav.hosts.addAll(defaults)
+        pruneOrphans(old.filter { it !in defaults })
+        refreshActive()
+        save()
+        Timemaster.listsChanged()
+    }
+
+    /** Takes every server off Favorites; the ones that are on no other list are removed altogether. */
+    fun clearList(id: Long) {
+        val list = byId(id) ?: return
+        val old = list.hosts.toList()
+        list.hosts.clear()
+        pruneOrphans(old)
+        refreshActive()
+        save()
+        Timemaster.listsChanged()
+    }
+
     private fun pruneOrphans(hosts: List<String>) {
         val orphans = hosts.filter { h -> lists.none { h in it.hosts } }
         if (orphans.isNotEmpty()) Timemaster.dropServers(orphans)

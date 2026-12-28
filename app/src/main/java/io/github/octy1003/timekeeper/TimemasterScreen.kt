@@ -815,13 +815,7 @@ private fun ServerEditorDialog(onDismiss: () -> Unit) {
                 onDismiss()
             }) { Text("Done") }
         },
-        dismissButton = {
-            TextButton(onClick = {
-                draft.clear()
-                draft.addAll(Timemaster.defaultHosts().map { DraftServer(it, true) })
-                query = ""
-            }) { Text("Reset list") }
-        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
 

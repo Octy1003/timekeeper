@@ -671,6 +671,25 @@ internal fun LogDialog(scope: String?, points: List<TmPoint>, onDismiss: () -> U
                         "The newest ${Timemaster.HISTORY_MAX} are kept, and they are lost when the app closes.",
                     fontSize = 12.sp, color = mutedColor(),
                 )
+                // deleting can't be undone, so the first tap only asks; it deletes the answers of every server
+                var sure by remember { mutableStateOf(false) }
+                val count = Timemaster.historyCount
+                TextButton(
+                    onClick = {
+                        if (sure) {
+                            Timemaster.clearHistory()
+                            sure = false
+                        } else {
+                            sure = true
+                        }
+                    },
+                    enabled = count > 0,
+                ) {
+                    Text(
+                        if (sure) "Tap again to delete all $count measurements" else "Delete all measurements",
+                        color = if (sure) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    )
+                }
                 if (newestFirst.isEmpty()) {
                     Text("Nothing yet.", color = mutedColor())
                 } else {
@@ -781,25 +800,6 @@ internal fun FilterDialog(onDismiss: () -> Unit) {
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        // deleting can't be undone, so the first tap only asks
-        var sure by remember { mutableStateOf(false) }
-        val count = Timemaster.historyCount
-        TextButton(
-            onClick = {
-                if (sure) {
-                    Timemaster.clearHistory()
-                    sure = false
-                } else {
-                    sure = true
-                }
-            },
-            enabled = count > 0,
-        ) {
-            Text(
-                if (sure) "Tap again to delete $count measurements" else "Delete measurements",
-                color = if (sure) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
             )
         }
     }

@@ -321,7 +321,7 @@ private fun clockText(now: Instant, zone: ZoneId): AnnotatedString {
 /** When and why the clocks change in this zone: the rule in words, then the switches 3 years back and ahead. */
 @Composable
 private fun SwitchDialog(def: ZoneDef, now: Instant, onDismiss: () -> Unit) {
-    val events = remember(def.zoneId, now.epochSecond / 86400) { switchEvents(def, now) }
+    val events = remember(def.zoneId, now.epochSecond / 3600) { switchEvents(def, now) }
     val rules = remember(def.zoneId) { switchRuleSentences(def) }
     val next = events.firstOrNull { it.instant.isAfter(now) }
     InfoDialog("${def.stdAbbr} / ${def.dstAbbr ?: ""} switch", onDismiss) {
@@ -335,9 +335,9 @@ private fun SwitchDialog(def: ZoneDef, now: Instant, onDismiss: () -> Unit) {
         } else {
             rules.forEach { Text(it, fontSize = 13.sp) }
         }
-        Text("Switch dates", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Text("The last 3 and the next 3 switches", fontSize = 13.sp, fontWeight = FontWeight.Bold)
         if (events.isEmpty()) {
-            Text("None in these years.", fontSize = 13.sp, color = dimColor())
+            Text("This zone has no switches.", fontSize = 13.sp, color = dimColor())
         }
         events.forEach { e ->
             val past = e.instant.isBefore(now)

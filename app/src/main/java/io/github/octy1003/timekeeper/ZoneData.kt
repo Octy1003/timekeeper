@@ -117,30 +117,36 @@ fun formatOffset(offset: ZoneOffset): String {
 /** One day the clocks of a zone change. */
 data class SwitchEvent(val date: LocalDate, val weekday: String, val before: String, val after: String, val offsetBefore: ZoneOffset, val offsetAfter: ZoneOffset, val instant: Instant)
 
-/** The switch dates from [years] years before to [years] years after the year of [now], oldest first. */
-fun switchEvents(def: ZoneDef, now: Instant, years: Int = 3): List<SwitchEvent> {
+/** The last [count] switches before [now] and the next [count] after it, oldest first. */
+fun switchEvents(def: ZoneDef, now: Instant, count: Int = 3): List<SwitchEvent> {
     val rules = def.zoneId.rules
-    val year = now.atZone(ZoneOffset.UTC).year
-    val start = LocalDate.of(year - years, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant().minusSeconds(1)
-    val end = LocalDate.of(year + years + 1, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant()
-    val out = ArrayList<SwitchEvent>()
-    var t = rules.nextTransition(start)
-    while (t != null && t.instant.isBefore(end) && out.size < 40) {
+    fun event(t: java.time.zone.ZoneOffsetTransition): SwitchEvent {
         val d = t.dateTimeBefore
-        out.add(
-            SwitchEvent(
-                d.toLocalDate(),
-                d.dayOfWeek.getDisplayName(DateTextStyle.SHORT, Locale.ENGLISH),
-                "%02d:%02d".format(d.hour, d.minute),
-                "%02d:%02d".format(t.dateTimeAfter.hour, t.dateTimeAfter.minute),
-                t.offsetBefore,
-                t.offsetAfter,
-                t.instant,
-            ),
+        return SwitchEvent(
+            d.toLocalDate(),
+            d.dayOfWeek.getDisplayName(DateTextStyle.SHORT, Locale.ENGLISH),
+            "%02d:%02d".format(d.hour, d.minute),
+            "%02d:%02d".format(t.dateTimeAfter.hour, t.dateTimeAfter.minute),
+            t.offsetBefore,
+            t.offsetAfter,
+            t.instant,
         )
-        t = rules.nextTransition(t.instant)
     }
-    return out
+    val before = ArrayList<SwitchEvent>()
+    var at = now
+    repeat(count) {
+        val t = rules.previousTransition(at) ?: return@repeat
+        before.add(event(t))
+        at = t.instant
+    }
+    val after = ArrayList<SwitchEvent>()
+    at = now
+    repeat(count) {
+        val t = rules.nextTransition(at) ?: return@repeat
+        after.add(event(t))
+        at = t.instant
+    }
+    return before.asReversed() + after
 }
 
 private fun ordinal(n: Int): String = when {

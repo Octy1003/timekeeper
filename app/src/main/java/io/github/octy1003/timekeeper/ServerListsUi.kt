@@ -162,6 +162,8 @@ internal fun ServerListPage(id: Long, modifier: Modifier, onBack: () -> Unit) {
     var adding by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
+    var resetting by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
     Column(
         modifier
             .fillMaxSize()
@@ -171,14 +173,28 @@ internal fun ServerListPage(id: Long, modifier: Modifier, onBack: () -> Unit) {
     ) {
         PageHeader(list.name, onBack)
         Text(
-            if (id == ServerLists.FAVORITES_ID) {
-                "Favorites is always here. The Calibrate tab offers these servers, and servers you add by hand land here."
-            } else {
-                "Tap a server to choose which lists it is on."
-            } + " A server that is on no list is removed.",
+            (if (id == ServerLists.FAVORITES_ID) "Favorites is always here. The Calibrate tab offers these servers, and servers you add by hand land here. " else "") +
+                "Tap a server to choose which lists it is on. A server that is on no list is removed.",
             fontSize = 12.sp,
             fontFamily = AboutMono,
             color = mutedText(),
+        )
+        // the actions come first, so a long list doesn't push them off the screen
+        ModePill("Add servers", false, true, { adding = true }, Modifier.fillMaxWidth(), button = true)
+        ModePill("Export this list", false, true, { files.exportList(list) }, Modifier.fillMaxWidth(), button = true)
+        if (id == ServerLists.FAVORITES_ID) {
+            ModePill("Reset to the default servers", false, true, { resetting = true }, Modifier.fillMaxWidth(), button = true)
+            ModePill("Remove all servers", false, list.hosts.isNotEmpty(), { clearing = true }, Modifier.fillMaxWidth(), button = true)
+        } else {
+            ModePill("Rename", false, true, { renaming = true }, Modifier.fillMaxWidth(), button = true)
+            ModePill("Delete list", false, true, { deleting = true }, Modifier.fillMaxWidth(), button = true)
+        }
+        Text(
+            if (list.hosts.size == 1) "1 server" else "${list.hosts.size} servers",
+            fontSize = 13.sp,
+            fontFamily = AboutMono,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(top = 8.dp),
         )
         if (list.hosts.isEmpty()) {
             Text("No servers yet.", fontSize = 14.sp, fontFamily = AboutMono, color = mutedText())
@@ -197,12 +213,6 @@ internal fun ServerListPage(id: Long, modifier: Modifier, onBack: () -> Unit) {
                 if (line.isNotEmpty()) Text(line, fontSize = 12.sp, fontFamily = AboutMono, color = mutedText(), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        ModePill("Add servers", false, true, { adding = true }, Modifier.fillMaxWidth(), button = true)
-        ModePill("Export this list", false, true, { files.exportList(list) }, Modifier.fillMaxWidth(), button = true)
-        if (id != ServerLists.FAVORITES_ID) {
-            ModePill("Rename", false, true, { renaming = true }, Modifier.fillMaxWidth(), button = true)
-            ModePill("Delete list", false, true, { deleting = true }, Modifier.fillMaxWidth(), button = true)
-        }
     }
     member?.let { host -> MembershipDialog(host) { member = null } }
     if (adding) {
@@ -216,6 +226,28 @@ internal fun ServerListPage(id: Long, modifier: Modifier, onBack: () -> Unit) {
         NameDialog("Rename list", list.name, id, onDismiss = { renaming = false }) { name ->
             ServerLists.rename(id, name)
             renaming = false
+        }
+    }
+    if (resetting) {
+        ConfirmDialog(
+            title = "Reset Favorites?",
+            text = "Favorites goes back to the default servers. Servers you added are taken off it, and removed altogether when they are on no other list. Servers on other lists stay.",
+            action = "Reset",
+            onDismiss = { resetting = false },
+        ) {
+            resetting = false
+            ServerLists.resetFavorites()
+        }
+    }
+    if (clearing) {
+        ConfirmDialog(
+            title = "Remove all servers?",
+            text = "Every server is taken off Favorites, and removed altogether when it is on no other list. The Calibrate tab will have no servers to pick from until you add some.",
+            action = "Remove all",
+            onDismiss = { clearing = false },
+        ) {
+            clearing = false
+            ServerLists.clearList(id)
         }
     }
     if (deleting) {
@@ -349,6 +381,21 @@ private fun AddServersDialog(list: ServerList, onDismiss: () -> Unit, onDone: (a
                 }
             }) { Text("Add") }
         },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** Asks before something that can't be undone. */
+@Composable
+private fun ConfirmDialog(title: String, text: String, action: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurface,
+        title = { Text(title) },
+        text = { Text(text) },
+        confirmButton = { TextButton(onClick = onConfirm) { Text(action, color = MaterialTheme.colorScheme.error) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

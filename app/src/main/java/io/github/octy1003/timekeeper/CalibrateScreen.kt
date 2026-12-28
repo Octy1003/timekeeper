@@ -328,6 +328,16 @@ private fun ServerDialog(onDismiss: () -> Unit) {
             Spacer(Modifier.width(12.dp))
             Text("Servers of all lists, not only Favorites", fontSize = 13.sp)
         }
+        if (showAll) {
+            val extra = Timemaster.servers.count { it.host !in favorites }
+            Text(
+                if (extra == 0) "No servers on other lists yet. Make a list in Settings → Custom values → Time servers."
+                else if (extra == 1) "1 more server from the other lists is listed below Favorites."
+                else "$extra more servers from the other lists are listed below Favorites.",
+                fontSize = 12.sp,
+                color = mutedColor(),
+            )
+        }
     }
     val addField: @Composable () -> Unit = {
         OutlinedTextField(
