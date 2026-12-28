@@ -22,6 +22,12 @@ object ViewSettings {
     /** While paused, the Calibrate screen shows the time since the last sync instead of the word "Paused". */
     var pausedShowsAge by mutableStateOf(false)
         private set
+    /** The Developer options entry in About, switched on by tapping the version 7 times. */
+    var devOptions by mutableStateOf(false)
+        private set
+    /** A small pill with the number of frames per second, over everything. */
+    var showFps by mutableStateOf(false)
+        private set
     private var placeIndex by mutableIntStateOf(PlaceDisplay.Dots.ordinal)
 
     val placeDisplay: PlaceDisplay get() = PlaceDisplay.entries[placeIndex.coerceIn(0, PlaceDisplay.entries.size - 1)]
@@ -37,6 +43,19 @@ object ViewSettings {
         placeIndex = p.getInt("placeDisplay", PlaceDisplay.Dots.ordinal)
         dialRefreshMs = p.getInt("dialRefreshMs", 100)
         pausedShowsAge = p.getBoolean("pausedShowsAge", false)
+        devOptions = p.getBoolean("devOptions", false)
+        showFps = p.getBoolean("showFps", false)
+    }
+
+    fun selectDevOptions(value: Boolean) {
+        devOptions = value
+        prefs?.edit()?.putBoolean("devOptions", value)?.apply()
+        if (!value) selectShowFps(false)
+    }
+
+    fun selectShowFps(value: Boolean) {
+        showFps = value
+        prefs?.edit()?.putBoolean("showFps", value)?.apply()
     }
 
     fun selectShowMap(value: Boolean) {

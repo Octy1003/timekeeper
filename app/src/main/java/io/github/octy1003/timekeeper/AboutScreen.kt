@@ -1,6 +1,7 @@
 package io.github.octy1003.timekeeper
 
 import android.content.Context
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -69,6 +70,7 @@ private const val PageHome = 0
 private const val PageAppearance = 1
 private const val PageValues = 2
 private const val PageCredits = 3
+private const val PageDev = 4
 
 @Composable
 fun AboutScreen(modifier: Modifier = Modifier) {
@@ -84,19 +86,28 @@ fun AboutScreen(modifier: Modifier = Modifier) {
             if (listId >= 0L) ServerListPage(listId, modifier, onBack = { listId = -1L })
             else CustomValuesPage(modifier, onBack = { page = PageHome }, onOpenList = { listId = it })
         PageCredits -> CreditsScreen(modifier, onBack = { page = PageHome })
+        PageDev -> DeveloperPage(modifier, onBack = { page = PageHome })
         else -> AboutHome(
             modifier,
             onAppearance = { page = PageAppearance },
             onValues = { page = PageValues },
             onCredits = { page = PageCredits },
+            onDev = { page = PageDev },
         )
     }
 }
 
 @Composable
-private fun AboutHome(modifier: Modifier, onAppearance: () -> Unit, onValues: () -> Unit, onCredits: () -> Unit) {
+private fun AboutHome(modifier: Modifier, onAppearance: () -> Unit, onValues: () -> Unit, onCredits: () -> Unit, onDev: () -> Unit) {
     val context = LocalContext.current
     val version = remember { appVersion(context) }
+    // like Android's build number: tap the version 7 times to switch on the developer options
+    var taps by remember { mutableIntStateOf(0) }
+    var toast by remember { mutableStateOf<Toast?>(null) }
+    fun say(text: String) {
+        toast?.cancel()
+        toast = Toast.makeText(context, text, Toast.LENGTH_SHORT).also { it.show() }
+    }
     Column(
         modifier
             .fillMaxSize()
@@ -120,7 +131,23 @@ private fun AboutHome(modifier: Modifier, onAppearance: () -> Unit, onValues: ()
                     fontFamily = AboutMono,
                     fontWeight = FontWeight.Bold,
                     color = mutedText(),
-                    modifier = Modifier.alignByBaseline(),
+                    modifier = Modifier
+                        .alignByBaseline()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            if (ViewSettings.devOptions) {
+                                say("You are already a developer.")
+                            } else {
+                                taps++
+                                if (taps >= 7) {
+                                    ViewSettings.selectDevOptions(true)
+                                    say("You are now a developer!")
+                                } else if (taps >= 3) {
+                                    val left = 7 - taps
+                                    say("You are $left ${if (left == 1) "step" else "steps"} away from being a developer.")
+                                }
+                            }
+                        },
                 )
             }
             Text(
@@ -134,6 +161,9 @@ private fun AboutHome(modifier: Modifier, onAppearance: () -> Unit, onValues: ()
         MenuRow("Appearance", "Colors, background and which parts of the screen to show", onAppearance)
         MenuRow("Custom values", "Your places, and your lists of time servers", onValues)
         MenuRow("Credits and licences", "Who made Timekeeper, and what it is built with", onCredits)
+        if (ViewSettings.devOptions) {
+            MenuRow("Developer options", "Tools for testing the app", onDev)
+        }
     }
 }
 
@@ -550,4 +580,35 @@ private fun appVersion(context: Context): String = try {
     context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "?"
 } catch (e: Exception) {
     "?"
+}
+
+/** Tools for testing. Switched on by tapping the version number 7 times. */
+@Composable
+private fun DeveloperPage(modifier: Modifier, onBack: () -> Unit) {
+    Column(
+        modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        PageHeader("Developer options", onBack)
+        SwitchRow(
+            "Show FPS",
+            "A faint pill in the top corner with the frames per second the screen is getting. It keeps the screen redrawing, so it costs a little battery.",
+            ViewSettings.showFps,
+            { ViewSettings.selectShowFps(it) },
+        )
+        ModePill(
+            "Hide developer options",
+            false,
+            true,
+            {
+                ViewSettings.selectDevOptions(false)
+                onBack()
+            },
+            Modifier.fillMaxWidth(),
+            button = true,
+        )
+    }
 }
