@@ -638,6 +638,9 @@ private class DraftServer(val host: String, on: Boolean) {
 @Composable
 private fun ServerEditorDialog(onDismiss: () -> Unit) {
     val draft = remember { mutableStateListOf<DraftServer>().apply { addAll(Timemaster.servers.map { DraftServer(it.host, it.enabled) }) } }
+    // the lists to ask, also on a copy until Done
+    val draftLists = remember { mutableStateListOf<Long>().apply { addAll(ServerLists.activeIds) } }
+    val viaLists = ServerLists.lists.filter { it.id in draftLists }.flatMap { it.hosts }.toSet()
     var input by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
     var invalid by remember { mutableStateOf(false) }
@@ -678,10 +681,36 @@ private fun ServerEditorDialog(onDismiss: () -> Unit) {
 
     val intro: @Composable () -> Unit = {
         Text(
-            "Tick the servers to ask, in the order they are asked. Drag a handle to reorder, swipe a row sideways to remove it. Changes apply when you press Done.",
+            "Switch on whole lists, and tick single servers. They are asked in the order below: drag a handle to reorder. " +
+                "Swiping a row away removes the server from every list. New servers go to Favorites. Changes apply when you press Done.",
             fontSize = 12.sp,
             color = mutedColor(),
         )
+    }
+    val listsSection: @Composable () -> Unit = {
+        // a few lists show at once; with many the block scrolls, so the server list keeps its room
+        Column(Modifier.fillMaxWidth().heightIn(max = 132.dp).verticalScroll(rememberScrollState())) {
+            Text("Lists to ask", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            ServerLists.lists.forEach { l ->
+                val on = l.id in draftLists
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .toggleable(value = on, role = Role.Checkbox) { checked ->
+                            if (checked) draftLists.add(l.id) else draftLists.remove(l.id)
+                        }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked = on, onCheckedChange = null, colors = CheckboxDefaults.colors(uncheckedColor = mutedColor()))
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text(l.name, fontFamily = CalMono, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (l.hosts.size == 1) "1 server" else "${l.hosts.size} servers", fontSize = 11.sp, color = mutedColor())
+                    }
+                }
+            }
+        }
     }
     val addField: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
@@ -730,16 +759,20 @@ private fun ServerEditorDialog(onDismiss: () -> Unit) {
                 reorderable = q.isEmpty(),
                 state = listState,
             ) { server ->
+                val via = server.host in viaLists
                 Checkbox(
-                    checked = server.on,
+                    checked = server.on || via,
                     onCheckedChange = { server.on = it },
+                    enabled = !via,
                     colors = CheckboxDefaults.colors(uncheckedColor = mutedColor()),
                 )
                 Column(Modifier.weight(1f)) {
                     Text(server.host, fontFamily = CalMono, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     val live = Timemaster.servers.firstOrNull { it.host == server.host }
                     val line = live?.problem ?: serverNote(server.host)
-                    if (line != null) Text(line, fontSize = 11.sp, color = mutedColor(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val inLists = ServerLists.listNames(server.host)
+                    val full = listOfNotNull(line, if (inLists.isEmpty()) null else "on $inLists").joinToString(" · ")
+                    if (full.isNotEmpty()) Text(full, fontSize = 11.sp, color = mutedColor(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -759,6 +792,7 @@ private fun ServerEditorDialog(onDismiss: () -> Unit) {
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("NTP servers", style = MaterialTheme.typography.titleMedium)
                         intro()
+                        listsSection()
                         addField()
                         searchField()
                     }
@@ -767,6 +801,7 @@ private fun ServerEditorDialog(onDismiss: () -> Unit) {
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     intro()
+                    listsSection()
                     addField()
                     searchField()
                     list(Modifier.heightIn(max = 300.dp))
@@ -776,6 +811,7 @@ private fun ServerEditorDialog(onDismiss: () -> Unit) {
         confirmButton = {
             TextButton(onClick = {
                 Timemaster.replaceServers(draft.map { it.host to it.on })
+                ServerLists.setActiveIds(draftLists)
                 onDismiss()
             }) { Text("Done") }
         },

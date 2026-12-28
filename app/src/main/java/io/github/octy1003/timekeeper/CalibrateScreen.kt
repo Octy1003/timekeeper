@@ -299,9 +299,11 @@ private fun ServerDialog(onDismiss: () -> Unit) {
     var invalid by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     val landscape = isLandscape()
-    // the list is shared with Timemaster; the server in use is shown even if it was removed there
+    // Favorites by default; a switch shows the servers of every list. The server in use is shown even if it is on none.
+    var showAll by remember { mutableStateOf(false) }
     val current = Calibrator.server
-    val hosts = Timemaster.servers.map { it.host }
+    val favorites = ServerLists.favorites().hosts.toList()
+    val hosts = if (showAll) favorites + Timemaster.servers.map { it.host }.filter { it !in favorites } else favorites
     val all = if (current in hosts) hosts else listOf(current) + hosts
     val q = query.trim()
     val shown = if (q.isEmpty()) all else all.filter {
@@ -315,6 +317,17 @@ private fun ServerDialog(onDismiss: () -> Unit) {
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .toggleable(value = showAll, role = Role.Checkbox) { showAll = it }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(checked = showAll, onCheckedChange = null, colors = CheckboxDefaults.colors(uncheckedColor = mutedColor()))
+            Spacer(Modifier.width(12.dp))
+            Text("Servers of all lists, not only Favorites", fontSize = 13.sp)
+        }
     }
     val addField: @Composable () -> Unit = {
         OutlinedTextField(
@@ -327,7 +340,7 @@ private fun ServerDialog(onDismiss: () -> Unit) {
             singleLine = true,
             isError = invalid,
             supportingText = {
-                Text(if (invalid) "That doesn't look like a host name" else "It is added to the list, here and in Timemaster.", fontSize = 11.sp)
+                Text(if (invalid) "That doesn't look like a host name" else "It is added to Favorites, and so to Timemaster's pool.", fontSize = 11.sp)
             },
             modifier = Modifier.fillMaxWidth(),
         )

@@ -33,7 +33,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** One server in the Timemaster list, with everything we know about it. */
 class TmServer(val host: String, enabled: Boolean) {
+    /** ticked one by one in the editor */
     var enabled by mutableStateOf(enabled)
+    /** asked: ticked one by one, or on a list that Timemaster has switched on */
+    val active: Boolean get() = enabled || ServerLists.viaList(host)
     var sample by mutableStateOf<NtpSample?>(null)
     var problem by mutableStateOf<String?>(null)
     /** the server said DENY or RSTR: we leave it alone until the list is edited or the app restarts */
@@ -214,8 +217,8 @@ object Timemaster {
     private var lastTickAt = 0L
     private var prefs: SharedPreferences? = null
 
-    val enabledServers: List<TmServer> get() = servers.filter { it.enabled }
-    private val askable: List<TmServer> get() = servers.filter { it.enabled && !it.blocked }
+    val enabledServers: List<TmServer> get() = servers.filter { it.active }
+    private val askable: List<TmServer> get() = servers.filter { it.active && !it.blocked }
 
     /** ms between two requests, as long as the list stays the same */
     val stepMs: Long get() = (perServerSec * 1000L / askable.size.coerceAtLeast(1)).coerceAtLeast(250L)
@@ -272,6 +275,8 @@ object Timemaster {
             // saved text but not one usable line: damaged, so start from the default list instead of an empty one
             if (servers.isEmpty() && saved.isNotBlank()) DefaultHosts.forEach { servers.add(TmServer(it, true)) }
         }
+        // the named lists: on the first start they get the list as it is, as Favorites
+        ServerLists.init(context, servers.map { it.host })
     }
 
     // ---- when to run ------------------------------------------------------------------------------
@@ -465,26 +470,52 @@ object Timemaster {
         return found.toList() to ignored
     }
 
+    fun isValidHost(host: String): Boolean = HostPattern.matches(host)
+
     /** Adds pasted servers on top of the list, in the order they were pasted. */
     fun addServers(text: String): AddResult {
         val (hosts, ignored) = parseHosts(text, servers.map { it.host }.toSet())
         if (hosts.isNotEmpty()) {
             servers.addAll(0, hosts.map { TmServer(it, true) })
+            hosts.asReversed().forEach { ServerLists.addToFavorites(it) }
             listChanged()
         }
         return AddResult(hosts.size, ignored)
     }
 
-    /** Makes sure a server is in the list (Calibrate and Timemaster share it). New ones go on top. */
-    fun ensureServer(host: String) {
-        if (servers.any { it.host == host }) return
-        servers.add(0, TmServer(host, true))
-        listChanged()
+    /**
+     * Makes sure a server is in the pool (Calibrate and Timemaster share it). New ones go on top. A server you add
+     * by hand ([favorite]) also goes on top of Favorites; one that comes with a list file is not ticked, so it is
+     * not asked until you choose it.
+     */
+    fun ensureServer(host: String, enabled: Boolean = true, favorite: Boolean = true) {
+        if (servers.none { it.host == host }) {
+            servers.add(0, TmServer(host, enabled))
+            if (favorite) ServerLists.addToFavorites(host)
+            listChanged()
+        } else if (favorite) {
+            ServerLists.addToFavorites(host)
+        }
+    }
+
+    /** Takes servers out of the pool (they are on no list any more). */
+    fun dropServers(hosts: Collection<String>) {
+        val gone = hosts.toSet()
+        if (servers.removeAll { it.host in gone }) listChanged()
+    }
+
+    /** The lists Timemaster uses, or what is on them, changed: ask a different set of servers. */
+    fun listsChanged() {
+        recompute()
+        wake.trySend(Unit)
     }
 
     /** Applies an edited list: the order, which servers are on, and which are gone. Known servers keep what we learned. */
     fun replaceServers(edited: List<Pair<String, Boolean>>) {
         val old = servers.associateBy { it.host }
+        // servers that are new go on top of Favorites; the ones that are gone leave every list
+        edited.map { it.first }.filter { it !in old }.asReversed().forEach { ServerLists.addToFavorites(it) }
+        ServerLists.forget(old.keys.filter { host -> edited.none { it.first == host } })
         val next = edited.map { (host, on) ->
             val server = old[host] ?: TmServer(host, on)
             if (server.enabled != on) {
@@ -537,7 +568,7 @@ object Timemaster {
             var pick: TmServer? = null
             for (k in 1..all.size) {
                 val candidate = all[(from + k).mod(all.size)]
-                if (candidate.enabled && !candidate.blocked && now >= nextAllowed(candidate)) {
+                if (candidate.active && !candidate.blocked && now >= nextAllowed(candidate)) {
                     pick = candidate
                     break
                 }
@@ -636,7 +667,7 @@ object Timemaster {
         // answers older than this don't count any more
         val maxAge = max(90_000L, perServerSec * 3000L)
         val fresh = servers
-            .filter { it.enabled && !it.blocked }
+            .filter { it.active && !it.blocked }
             .mapNotNull { it.sample }
             .filter { now - it.measuredAtElapsedMs <= maxAge }
         // The answers were taken at different moments. Each one is moved to this moment through the phone's

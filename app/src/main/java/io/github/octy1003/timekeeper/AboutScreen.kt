@@ -37,6 +37,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -72,10 +73,16 @@ private const val PageCredits = 3
 @Composable
 fun AboutScreen(modifier: Modifier = Modifier) {
     var page by rememberSaveable { mutableIntStateOf(PageHome) }
-    BackHandler(enabled = page != PageHome) { page = PageHome }
+    // the server list that is open inside Custom values, or -1
+    var listId by rememberSaveable { mutableLongStateOf(-1L) }
+    BackHandler(enabled = page != PageHome) {
+        if (page == PageValues && listId >= 0L) listId = -1L else page = PageHome
+    }
     when (page) {
         PageAppearance -> AppearancePage(modifier, onBack = { page = PageHome })
-        PageValues -> CustomValuesPage(modifier, onBack = { page = PageHome })
+        PageValues ->
+            if (listId >= 0L) ServerListPage(listId, modifier, onBack = { listId = -1L })
+            else CustomValuesPage(modifier, onBack = { page = PageHome }, onOpenList = { listId = it })
         PageCredits -> CreditsScreen(modifier, onBack = { page = PageHome })
         else -> AboutHome(
             modifier,
@@ -125,7 +132,7 @@ private fun AboutHome(modifier: Modifier, onAppearance: () -> Unit, onValues: ()
         }
         Spacer(Modifier.height(8.dp))
         MenuRow("Appearance", "Colors, background and which parts of the screen to show", onAppearance)
-        MenuRow("Custom values", "Your places, and later your own time servers", onValues)
+        MenuRow("Custom values", "Your places, and your lists of time servers", onValues)
         MenuRow("Credits and licences", "Who made Timekeeper, and what it is built with", onCredits)
     }
 }
@@ -289,7 +296,7 @@ private fun AppearancePage(modifier: Modifier, onBack: () -> Unit) {
 }
 
 @Composable
-private fun CustomValuesPage(modifier: Modifier, onBack: () -> Unit) {
+private fun CustomValuesPage(modifier: Modifier, onBack: () -> Unit, onOpenList: (Long) -> Unit) {
     var addingLocation by remember { mutableStateOf(false) }
     Column(
         modifier
@@ -329,6 +336,8 @@ private fun CustomValuesPage(modifier: Modifier, onBack: () -> Unit) {
             }
         }
         ModePill("Add location", false, true, { addingLocation = true }, Modifier.fillMaxWidth(), button = true)
+
+        ServerListsSection(onOpenList)
 
         SectionTitle("Measuring")
         SwitchRow(
@@ -473,7 +482,7 @@ internal fun SectionTitle(text: String) {
 }
 
 @Composable
-private fun ModePill(
+internal fun ModePill(
     label: String,
     selected: Boolean,
     enabled: Boolean,
