@@ -149,7 +149,7 @@ fun TimemasterScreen(modifier: Modifier = Modifier) {
             ) {
                 main()
                 Spacer(Modifier.height(16.dp))
-                SessionFooter()
+                AgeLine()
             }
             chart(
                 Modifier
@@ -170,7 +170,7 @@ fun TimemasterScreen(modifier: Modifier = Modifier) {
             Spacer(Modifier.height(40.dp))
             chart(Modifier.fillMaxWidth().height(380.dp))
             Spacer(Modifier.height(16.dp))
-            SessionFooter()
+            AgeLine()
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -204,9 +204,9 @@ fun TimemasterScreen(modifier: Modifier = Modifier) {
     }
 }
 
-/** How old the answers behind the number are (oldest–newest), and how long the list has been collecting. */
+/** How old the answers behind the number are (oldest–newest). */
 @Composable
-private fun SessionFooter() {
+private fun AgeLine() {
     var now by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -219,17 +219,9 @@ private fun SessionFooter() {
     if (Timemaster.shown != null && Timemaster.shownOldestAt > 0L) {
         // "now" until two requests' worth of time (plus the display's own delay) has passed without an answer
         val fresh = now - Timemaster.shownAnswerAt <= 2 * Timemaster.stepMs + Timemaster.displayIntervalMs
-        val newest = if (fresh) "now" else seconds(Timemaster.shownAnswerAt)
+        val newest = if (fresh && !Timemaster.requestsPaused) "now" else seconds(Timemaster.shownAnswerAt)
         Text("${seconds(Timemaster.shownOldestAt)}–$newest", fontSize = 13.sp, fontFamily = CalMono, color = mutedColor())
     }
-    val start = Timemaster.sessionStartAt
-    val s = if (start == 0L) 0L else (now - start).coerceAtLeast(0L) / 1000
-    val length = when {
-        s >= 3600 -> "${s / 3600} h ${s / 60 % 60} min"
-        s >= 60 -> "${s / 60} min ${s % 60} s"
-        else -> "$s s"
-    }
-    Text("Session length: $length", fontSize = 13.sp, fontFamily = CalMono, color = mutedColor())
 }
 
 /** The title, the server list, the formula line and the clock: everything above the histogram. */

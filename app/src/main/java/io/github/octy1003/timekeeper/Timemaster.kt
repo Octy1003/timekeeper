@@ -206,9 +206,6 @@ object Timemaster {
     /** [historyVersion] as the screen sees it: it follows "Update the display every…" */
     var shownHistoryVersion by mutableIntStateOf(0)
         private set
-    /** elapsedRealtime() of the first answer in the list, 0 while it is empty */
-    var sessionStartAt by mutableLongStateOf(0L)
-        private set
     /** elapsedRealtime() when the measurements were last deleted: the age line doesn't reach back past it */
     var clearedAt by mutableLongStateOf(0L)
         private set
@@ -458,7 +455,6 @@ object Timemaster {
     fun clearHistory() {
         points.clear()
         clearedAt = SystemClock.elapsedRealtime()
-        sessionStartAt = 0L
         historyVersion++
         shownHistoryVersion = historyVersion
     }
@@ -466,7 +462,6 @@ object Timemaster {
     private fun record(host: String, sample: NtpSample): TmPoint {
         val point = TmPoint(host, -sample.offsetNs / 1e9, sample.errorNs / 1e9)
         points.addLast(point)
-        if (sessionStartAt == 0L) sessionStartAt = SystemClock.elapsedRealtime()
         while (points.size > HISTORY_MAX) points.removeFirst()
         historyVersion++
         return point
