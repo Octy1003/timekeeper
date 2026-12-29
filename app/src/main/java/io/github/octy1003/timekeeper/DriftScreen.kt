@@ -1,5 +1,6 @@
 package io.github.octy1003.timekeeper
 
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -163,6 +164,12 @@ fun DriftScreen(modifier: Modifier = Modifier) {
     // the open page lives in the store, which remembers it across app starts
     val device = DriftStore.devices.firstOrNull { it.id == DriftStore.openId }
     BackHandler(enabled = device != null) { DriftStore.open(-1L) }
+    LaunchedEffect(DriftStore.saveFailed) {
+        if (DriftStore.saveFailed) {
+            Toast.makeText(context, "Could not save! The last change will be lost when the app closes.", Toast.LENGTH_LONG).show()
+            DriftStore.saveFailed = false
+        }
+    }
 
     // files: the system's own file picker, so the app needs no storage permission
     var pendingExport by remember { mutableStateOf("") }
@@ -170,6 +177,11 @@ fun DriftScreen(modifier: Modifier = Modifier) {
         if (uri == null) return@rememberLauncherForActivityResult
         val text = pendingExport
         pendingExport = ""
+        if (text.isEmpty()) {
+            // the app was closed behind the file picker: say so instead of reporting an empty file as saved
+            Toast.makeText(context, "Nothing was saved. Please export again.", Toast.LENGTH_LONG).show()
+            return@rememberLauncherForActivityResult
+        }
         val ok = try {
             context.contentResolver.openOutputStream(uri, "wt")?.bufferedWriter()?.use { it.write(text) } != null
         } catch (e: Exception) {
@@ -622,22 +634,36 @@ private fun EntryDialog(device: DriftDevice, entry: DriftEntry?, onDismiss: () -
 
     // takes the numbers of the tab, as they are now; returns what to tell the user if there are none
     fun prefill(src: DriftSource): String? {
+        var answeredAt = 0L
         when (src) {
             DriftSource.Calibrate -> {
-                val s = Calibrator.sample ?: return "The Calibrate tab has no measurement yet."
-                val offset = liveOffsetNs(s) ?: s.offsetNs
-                deltaText = plainMs(-offset / 1e6)
+                val s = Calibrator.sample
+                if (s == null) {
+                    deltaText = ""
+                    errorText = ""
+                    return "The Calibrate tab has no measurement yet."
+                }
+                deltaText = plainMs(-s.offsetNs / 1e6)
                 errorText = plainMs(s.errorNs / 1e6)
+                answeredAt = s.measuredAtElapsedMs
             }
             DriftSource.Timemaster -> {
-                val c = Timemaster.shown ?: return "Timemaster has no number yet."
+                val c = Timemaster.shown
+                if (c == null) {
+                    deltaText = ""
+                    errorText = ""
+                    return "Timemaster has no number yet."
+                }
                 deltaText = plainMs(-c.offsetNs / 1e6)
                 errorText = plainMs(c.errorNs / 1e6)
+                answeredAt = Timemaster.shownAnswerAt
             }
             DriftSource.Manual -> return null
         }
-        dateText = driftDateFullText(TimeSource.nowMillis())
-        return null
+        // the reading gets the time the number was measured, which may be a while ago
+        val age = (SystemClock.elapsedRealtime() - answeredAt).coerceAtLeast(0L)
+        dateText = driftDateFullText(TimeSource.nowMillis() - age)
+        return if (age < 60_000L) null else "This number is from ${ageText(age)} ago. Date and time are set to match it."
     }
     LaunchedEffect(Unit) {
         if (isNew && device.builtIn) hint = prefill(source)
@@ -812,7 +838,7 @@ private fun GraphViewDialog(device: DriftDevice, entries: List<DriftEntry>, onDi
     val current = DriftStore.graphView(device.id)
     var mode by remember { mutableStateOf(current.mode) }
     var fromText by remember { mutableStateOf(driftDateFullText(current.fromMs ?: entries.firstOrNull()?.atMs ?: System.currentTimeMillis())) }
-    var toText by remember { mutableStateOf(driftDateFullText(current.toMs ?: entries.lastOrNull()?.atMs ?: System.currentTimeMillis())) }
+    var toText by remember { mutableStateOf(driftDateFullText(current.toMs ?: entries.lastOrNull()?.atMs?.plus(999L) ?: System.currentTimeMillis())) }
     val from = parseDriftDate(fromText)
     val to = parseDriftDate(toText)
     val rangeOk = from != null && to != null && from < to

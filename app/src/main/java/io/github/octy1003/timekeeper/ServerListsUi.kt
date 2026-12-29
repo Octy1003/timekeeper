@@ -64,6 +64,11 @@ internal fun rememberServerFiles(): ServerFiles {
         if (uri == null) return@rememberLauncherForActivityResult
         val text = pending
         pending = ""
+        if (text.isEmpty()) {
+            // the app was closed behind the file picker: say so instead of reporting an empty file as saved
+            Toast.makeText(context, "Nothing was saved. Please export again.", Toast.LENGTH_LONG).show()
+            return@rememberLauncherForActivityResult
+        }
         val ok = try {
             context.contentResolver.openOutputStream(uri, "wt")?.bufferedWriter()?.use { it.write(text) } != null
         } catch (e: Exception) {

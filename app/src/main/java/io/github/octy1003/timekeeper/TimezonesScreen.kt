@@ -355,7 +355,7 @@ private fun SwitchDialog(def: ZoneDef, now: Instant, onDismiss: () -> Unit) {
             )
         }
         Text(
-            "Times are local time just before the switch and just after it. The mint line is the next one.",
+            "Times are local time just before the switch and just after it. The highlighted line is the next one.",
             fontSize = 11.sp, color = dimColor(),
         )
     }

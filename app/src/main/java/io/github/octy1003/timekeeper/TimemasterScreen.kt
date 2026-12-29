@@ -882,7 +882,7 @@ private fun RateDialog(onDismiss: () -> Unit) {
         }
         val perRequest = if (n == 0) "–" else String.format(Locale.ROOT, "%.1f s", Timemaster.perServerSec / n.toDouble())
         Text(
-            "Every server is asked at this rate, so with $n servers a request goes out every $perRequest. " +
+            "Every server is asked at this rate, so with $n ${if (n == 1) "server" else "servers"} a request goes out every $perRequest. " +
                 "Never faster than every 15 s per server. Nothing is asked while the app is closed or in the background.",
             fontSize = 12.sp,
             color = mutedColor(),

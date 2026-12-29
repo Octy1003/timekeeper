@@ -85,6 +85,7 @@ object Calibrator {
         if (prefs != null) return
         val p = context.applicationContext.getSharedPreferences("timekeeper", Context.MODE_PRIVATE)
         prefs = p
+        NtpGate.init(context)
         server = p.getString("server", DEFAULT_SERVER) ?: DEFAULT_SERVER
         intervalSec = p.getInt("intervalSec", DEFAULT_INTERVAL_SEC).coerceAtLeast(MIN_GAP_MS.toInt() / 1000)
         autoPaused = p.getBoolean("autoPaused", false)
@@ -95,8 +96,7 @@ object Calibrator {
     fun start() {
         if (job?.isActive == true) return
         // opening the app measures right away, unless we asked this server less than 15 s ago
-        val last = lastRequestAt[server]
-        if (!paused && !autoPaused && (last == null || SystemClock.elapsedRealtime() - last >= MIN_GAP_MS)) pollRequested = true
+        if (!paused && !autoPaused && !NtpGate.isRefused(server) && NtpGate.lastAsked(server) == null) pollRequested = true
         job = scope.launch { pollLoop() }
     }
 
@@ -140,6 +140,7 @@ object Calibrator {
     fun measureNow() {
         if (measuring) return
         paused = false
+        NtpGate.forgive(server) // a tap after a refusal means: try again
         pollRequested = true
         wake.trySend(Unit)
     }
@@ -190,7 +191,12 @@ object Calibrator {
                 val earliest = if (last == null) 0L else last + MIN_GAP_MS
                 // a server we have no answer from yet is measured as soon as the 15 s rule allows
                 val pulledForward = pollRequested || (!autoPaused && sample == null && failures == 0)
-                val due = when {
+                // refused while Timemaster was asking: stop here too
+                if (!pollRequested && NtpGate.isRefused(host)) {
+                    paused = true
+                    problem = "$host refused us. Pick another server, or tap to try again"
+                }
+                val own = when {
                     held -> NEVER
                     (paused || autoPaused) && !pollRequested -> NEVER
                     pollRequested -> earliest
@@ -198,9 +204,12 @@ object Calibrator {
                     pulledForward -> earliest
                     else -> last + spacingMs()
                 }
+                // whoever asked this server last (Calibrate or Timemaster), 15 s have to pass
+                val shared = NtpGate.lastAsked(host)
+                val due = if (own == NEVER || shared == null) own else maxOf(own, shared + MIN_GAP_MS)
                 nextPollAt = if (due == NEVER) 0L else due
-                lastAt = last ?: 0L
-                queued = due != NEVER && pulledForward && last != null && due > now
+                lastAt = maxOf(last ?: 0L, shared ?: 0L)
+                queued = due != NEVER && (pulledForward || due > own) && (last != null || shared != null) && due > now
 
                 if (due == NEVER) {
                     wake.receive()
@@ -211,6 +220,9 @@ object Calibrator {
                     // sleep until it's time, but wake up early if the server, interval or "measure now" changes
                     val wokeEarly = withTimeoutOrNull(waitMs) { wake.receive() } != null
                     if (wokeEarly) continue
+                    // Timemaster may have asked this server while we slept: work the time out again
+                    val since = NtpGate.lastAsked(host)
+                    if (since != null && since != shared) continue
                 }
                 pollRequested = false
                 measure(host)
@@ -237,6 +249,7 @@ object Calibrator {
     private suspend fun measure(host: String) {
         measuring = true
         queued = false
+        NtpGate.note(host)
         lastRequestAt[host] = SystemClock.elapsedRealtime()
         lastAt = lastRequestAt[host] ?: 0L
         try {
@@ -254,6 +267,9 @@ object Calibrator {
         } catch (e: CancellationException) {
             throw e
         } catch (e: NtpException) {
+            if (e.kiss == "DENY" || e.kiss == "RSTR") NtpGate.refuse(host)
+            // the server was switched while we waited: the old one's failure says nothing about the new one
+            if (host != server) return
             when (e.kiss) {
                 "DENY", "RSTR" -> {
                     paused = true
@@ -269,6 +285,7 @@ object Calibrator {
                 }
             }
         } catch (e: Exception) {
+            if (host != server) return
             failures++
             problem = when (e) {
                 is UnknownHostException -> "can't find $host (offline?)"

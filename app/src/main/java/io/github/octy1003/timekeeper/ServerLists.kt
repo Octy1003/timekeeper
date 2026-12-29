@@ -125,6 +125,7 @@ object ServerLists {
         val fav = favorites()
         if (host in fav.hosts) return
         fav.hosts.add(0, host)
+        refreshActive()
         save()
     }
 
@@ -143,13 +144,10 @@ object ServerLists {
      */
     fun addHosts(id: Long, hosts: List<String>): Int {
         val list = byId(id) ?: return 0
-        var added = 0
-        for (host in hosts.asReversed()) {
-            if (host in list.hosts || list.hosts.size >= MAX_HOSTS) continue
-            Timemaster.ensureServer(host, enabled = false, favorite = false)
-            list.hosts.add(0, host)
-            added++
-        }
+        val new = hosts.distinct().filter { it !in list.hosts }.take((MAX_HOSTS - list.hosts.size).coerceAtLeast(0))
+        Timemaster.addUnticked(new)
+        list.hosts.addAll(0, new)
+        val added = new.size
         if (added > 0) {
             refreshActive()
             save()
@@ -189,7 +187,8 @@ object ServerLists {
         val defaults = Timemaster.defaultHosts()
         val fav = favorites()
         val old = fav.hosts.toList()
-        defaults.forEach { Timemaster.ensureServer(it, enabled = true, favorite = false) }
+        // each new one goes on top, so backwards keeps their order
+        defaults.asReversed().forEach { Timemaster.ensureServer(it, enabled = true, favorite = false) }
         fav.hosts.clear()
         fav.hosts.addAll(defaults)
         pruneOrphans(old.filter { it !in defaults })
@@ -257,7 +256,10 @@ object ServerLists {
                 incoming.add(o.optString("name", "").trim().take(MAX_NAME) to hosts)
             }
         } else {
-            val (hosts, bad) = Timemaster.parseHosts(text, emptySet())
+            val (words, rejected) = Timemaster.parseHosts(text, emptySet())
+            // a file line needs a dot or a colon: a single plain word is more likely a wrong file than a server
+            val hosts = words.filter { '.' in it || ':' in it }
+            val bad = rejected + (words.size - hosts.size)
             if (hosts.isEmpty()) throw IllegalArgumentException("no servers")
             ignored += bad
             incoming.add(textName to hosts)

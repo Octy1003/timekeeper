@@ -1,5 +1,6 @@
 package io.github.octy1003.timekeeper
 
+import androidx.compose.runtime.mutableStateOf
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -287,6 +288,9 @@ object DriftStore {
         return root
     }
 
+    /** True when the last write to the file failed; the screen says so and sets it back. */
+    var saveFailed by mutableStateOf(false)
+
     private fun save() {
         val f = file ?: return
         val root = toJson(devices.toList(), entries.toList())
@@ -295,10 +299,11 @@ object DriftStore {
             tmp.writeText(root.toString())
             if (!tmp.renameTo(f)) {
                 f.delete()
-                tmp.renameTo(f)
+                if (!tmp.renameTo(f)) saveFailed = true
             }
         } catch (e: Exception) {
-            // nothing sensible to do here; the numbers stay on screen and the next change tries again
+            // the numbers stay on screen and the next change tries again, but you should know
+            saveFailed = true
         }
     }
 

@@ -1,5 +1,6 @@
 package io.github.octy1003.timekeeper
 
+import androidx.compose.runtime.movableContentOf
 import android.os.Bundle
 import android.app.Activity
 import android.content.ContextWrapper
@@ -114,6 +115,9 @@ private fun App() {
     // full screen: no status bar, no tab bar. Back leaves it, and a swipe sideways changes the tab.
     var fullScreen by rememberSaveable { mutableStateOf(false) }
     val landscape = isLandscape()
+    // Portrait and landscape put the screen in different places. Movable content carries it across with everything
+    // it remembers (open dialogs, film mode, a waiting file picker) instead of building a fresh one.
+    val screen = remember { movableContentOf { tab: Int, m: Modifier -> Screen(tab, m) } }
     val view = LocalView.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -180,7 +184,7 @@ private fun App() {
             }
             if (landscape) {
                 Row(Modifier.fillMaxSize().padding(padding)) {
-                    Box(Modifier.weight(1f).fillMaxHeight().then(content)) { Screen(selected, Modifier) }
+                    Box(Modifier.weight(1f).fillMaxHeight().then(content)) { screen(selected, Modifier) }
                     if (!fullScreen) {
                         NavigationRail(
                             modifier = Modifier.onLongPressAnywhere { enterFullScreen() },
@@ -201,7 +205,7 @@ private fun App() {
                     }
                 }
             } else {
-                Box(Modifier.fillMaxSize().then(content)) { Screen(selected, Modifier.padding(padding)) }
+                Box(Modifier.fillMaxSize().then(content)) { screen(selected, Modifier.padding(padding)) }
             }
         }
         if (ViewSettings.showFps) {

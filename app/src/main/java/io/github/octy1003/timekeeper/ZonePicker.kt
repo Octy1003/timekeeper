@@ -70,7 +70,11 @@ fun ZonePicker(
     val words = query.trim().lowercase(Locale.ROOT).split(Regex("\\s+")).filter { it.isNotEmpty() }
     val shown = available.filter { def ->
         val text = searchText(def, now)
-        words.all { it in text }
+        words.all { word ->
+            // an offset has to match as a whole, so UTC+1 doesn't bring up UTC+10
+            if (word.startsWith("utc+") || word.startsWith("utc-")) text.split(' ').any { it == word || it.startsWith("$word:") }
+            else word in text
+        }
     }
     val dim = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
 

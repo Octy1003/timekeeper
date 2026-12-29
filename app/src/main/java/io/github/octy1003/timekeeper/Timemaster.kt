@@ -46,6 +46,8 @@ class TmServer(val host: String, enabled: Boolean) {
     var failures = 0
     /** SystemClock.elapsedRealtime() of our last request, 0 if none yet */
     var lastRequestAt = 0L
+    /** until this moment on elapsedRealtime() it is asked less often, because it said "slow down" */
+    var slowUntil = 0L
 }
 
 /** One answer for the histogram: which server, Δt = phone − server in seconds, and its error in seconds. */
@@ -116,6 +118,7 @@ class CombinedInput(val host: String, val offsetNs: Long, val errorNs: Long, val
  */
 object Timemaster {
     const val MIN_GAP_MS = 15_000L
+    private const val SLOW_MS = 15 * 60_000L
     /** how many answers the histogram keeps (the newest ones) */
     const val HISTORY_MAX = 1000
     /** The "too far away" rule needs at least this many answers that passed the error rule. */
@@ -182,6 +185,9 @@ object Timemaster {
     /** SystemClock.elapsedRealtime() when [shown] last changed, 0 if never */
     var shownAt by mutableLongStateOf(0L)
         private set
+    /** elapsedRealtime() of the newest answer that went into [shown] */
+    var shownAnswerAt = 0L
+        private set
 
     /** How wide one column of the histogram is, in ms. 0 picks a width that fits the data. */
     var histBinMs by mutableIntStateOf(0)
@@ -244,6 +250,7 @@ object Timemaster {
         if (prefs != null) return
         val p = context.applicationContext.getSharedPreferences("timekeeper", Context.MODE_PRIVATE)
         prefs = p
+        NtpGate.init(context)
         perServerSec = p.getInt("tmPerServerSec", 30).coerceAtLeast(15)
         requestsPaused = p.getBoolean("tmPaused", false)
         askWhileAppOpen = p.getBoolean("tmAskWholeApp", false)
@@ -277,6 +284,7 @@ object Timemaster {
         }
         // the named lists: on the first start they get the list as it is, as Favorites
         ServerLists.init(context, servers.map { it.host })
+        addUnticked(ServerLists.lists.flatMap { it.hosts })
     }
 
     // ---- when to run ------------------------------------------------------------------------------
@@ -495,7 +503,17 @@ object Timemaster {
             listChanged()
         } else if (favorite) {
             ServerLists.addToFavorites(host)
+            listsChanged()
         }
+    }
+
+    /** Puts the hosts the pool doesn't have yet on top, not ticked. Saves once, however many there are. */
+    fun addUnticked(hosts: List<String>) {
+        val have = servers.mapTo(HashSet()) { it.host }
+        val new = hosts.filter { have.add(it) }
+        if (new.isEmpty()) return
+        servers.addAll(0, new.map { TmServer(it, false) })
+        listChanged()
     }
 
     /** Takes servers out of the pool (they are on no list any more). */
@@ -521,6 +539,7 @@ object Timemaster {
             if (server.enabled != on) {
                 server.enabled = on
                 server.blocked = false
+                NtpGate.forgive(host)
             }
             server
         }
@@ -539,16 +558,26 @@ object Timemaster {
 
     /** Earliest time we may ask this server again: the 15 s rule, and a back-off after failures. */
     private fun nextAllowed(s: TmServer): Long {
-        if (s.lastRequestAt == 0L) return 0L
+        // 15 s since anyone (Calibrate too) asked it
+        val shared = NtpGate.lastAsked(s.host)?.plus(MIN_GAP_MS) ?: 0L
+        if (s.lastRequestAt == 0L) return shared
         val base = perServerSec * 1000L
         val backoff = if (s.failures > 0) (base shl s.failures.coerceAtMost(4)).coerceAtMost(max(base, MAX_BACKOFF_MS)) else 0L
-        return s.lastRequestAt + max(MIN_GAP_MS, backoff)
+        // after "slow down" the server is asked a quarter as often for a while, even once it answers again
+        val slow = if (SystemClock.elapsedRealtime() < s.slowUntil) base * 4 else 0L
+        return max(shared, s.lastRequestAt + max(MIN_GAP_MS, max(backoff, slow)))
     }
 
     private suspend fun requestLoop() {
         // A reopened tab first shows the dot where it was and lets it slide on, instead of jumping there at once.
         val openedAt = SystemClock.elapsedRealtime()
         while (true) {
+            servers.forEach {
+                if (!it.blocked && NtpGate.isRefused(it.host)) {
+                    it.blocked = true
+                    it.problem = "refused us"
+                }
+            }
             val list = askable
             if (held || requestsPaused || list.isEmpty()) {
                 activeHost = null
@@ -586,6 +615,7 @@ object Timemaster {
     }
 
     private fun query(server: TmServer) {
+        NtpGate.note(server.host)
         server.lastRequestAt = SystemClock.elapsedRealtime()
         scope.launch {
             var recorded: TmPoint? = null
@@ -621,10 +651,12 @@ object Timemaster {
                 when (e.kiss) {
                     "DENY", "RSTR" -> {
                         server.blocked = true
+                        NtpGate.refuse(server.host)
                         server.problem = "refused us (${e.kiss})"
                     }
                     "RATE" -> {
                         server.failures += 2
+                        server.slowUntil = SystemClock.elapsedRealtime() + SLOW_MS
                         server.problem = "says slow down (RATE)"
                     }
                     else -> {
@@ -750,6 +782,7 @@ object Timemaster {
             return
         }
         shown = c
+        shownAnswerAt = lastResult?.measuredAtElapsedMs ?: shownAnswerAt
         shownServerMinusBootNs = combinedServerMinusBootNs
         shownAt = SystemClock.elapsedRealtime()
     }

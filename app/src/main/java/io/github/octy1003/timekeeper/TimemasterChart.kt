@@ -847,7 +847,7 @@ internal fun BinsDialog(onDismiss: () -> Unit) {
         }
         Text(
             if (Timemaster.histRangeFromMs != null) "The x axis is fixed. Answers outside it are not drawn, but they still count for the Δt."
-            else "Fill in both boxes to fix the x axis to that Δt range. Leave them empty (or with From below To) for a range that fits the data.",
+            else "Fill in both boxes, From smaller than To, to fix the x axis to that Δt range. Otherwise the range fits the data.",
             fontSize = 12.sp,
             color = mutedColor(),
         )

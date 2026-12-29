@@ -328,6 +328,7 @@ private fun AppearancePage(modifier: Modifier, onBack: () -> Unit) {
 @Composable
 private fun CustomValuesPage(modifier: Modifier, onBack: () -> Unit, onOpenList: (Long) -> Unit) {
     var addingLocation by remember { mutableStateOf(false) }
+    var removing by remember { mutableStateOf<Place?>(null) }
     Column(
         modifier
             .fillMaxSize()
@@ -359,7 +360,7 @@ private fun CustomValuesPage(modifier: Modifier, onBack: () -> Unit, onOpenList:
                     )
                 }
                 TextButton(
-                    onClick = { LocationStore.remove(place) },
+                    onClick = { removing = place },
                     modifier = Modifier.semantics { contentDescription = "Remove ${place.name}" },
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
                 ) { Text("Remove", fontFamily = AboutMono) }
@@ -377,6 +378,9 @@ private fun CustomValuesPage(modifier: Modifier, onBack: () -> Unit, onOpenList:
         ) { Calibrator.selectAllowFast(it) }
     }
     if (addingLocation) AddLocationDialog(onDismiss = { addingLocation = false })
+    removing?.let { place ->
+        ConfirmDelete("Remove “${place.name}”?", "Remove", onDismiss = { removing = null }) { LocationStore.remove(place) }
+    }
 }
 
 @Composable
@@ -435,6 +439,10 @@ private fun SwitchRow(title: String, detail: String, checked: Boolean, onChange:
 @Composable
 private fun PaletteRow(palette: SavedPalette) {
     val outline = MaterialTheme.colorScheme.outline
+    var deleting by remember { mutableStateOf(false) }
+    if (deleting) {
+        ConfirmDelete("Delete “${palette.name}”?", "Delete", onDismiss = { deleting = false }) { ThemeSettings.deletePalette(palette) }
+    }
     Row(
         Modifier
             .fillMaxWidth()
@@ -449,7 +457,7 @@ private fun PaletteRow(palette: SavedPalette) {
         Spacer(Modifier.width(12.dp))
         Text(palette.name, fontSize = 14.sp, fontFamily = AboutMono, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
         TextButton(
-            onClick = { ThemeSettings.deletePalette(palette) },
+            onClick = { deleting = true },
             modifier = Modifier.semantics { contentDescription = "Delete ${palette.name}" },
             colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
         ) { Text("Delete", fontFamily = AboutMono, fontSize = 12.sp) }
@@ -459,6 +467,11 @@ private fun PaletteRow(palette: SavedPalette) {
 @Composable
 private fun SavePaletteDialog(onDismiss: () -> Unit) {
     var name by remember { mutableStateOf("") }
+    fun exists(n: String) = ThemeSettings.palettes.any { it.name.equals(n, ignoreCase = true) }
+    val typed = name.trim()
+    val taken = typed.isNotEmpty() && exists(typed)
+    // with no name it is "My palette", "My palette 2"... whichever is free
+    val saveAs = typed.ifEmpty { generateSequence(1) { it + 1 }.map { if (it == 1) "My palette" else "My palette $it" }.first { !exists(it) } }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -477,14 +490,17 @@ private fun SavePaletteDialog(onDismiss: () -> Unit) {
                     onValueChange = { name = it.take(24) },
                     label = { Text("Name") },
                     singleLine = true,
+                    isError = taken,
+                    supportingText = if (taken) ({ Text("A palette with this name exists.") }) else null,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
         },
         confirmButton = {
             TextButton(
+                enabled = !taken,
                 onClick = {
-                    ThemeSettings.savePalette(name)
+                    ThemeSettings.savePalette(saveAs)
                     onDismiss()
                 },
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
@@ -496,6 +512,26 @@ private fun SavePaletteDialog(onDismiss: () -> Unit) {
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
             ) { Text("Cancel") }
         },
+    )
+}
+
+/** Asks before something that can't be undone. */
+@Composable
+private fun ConfirmDelete(title: String, action: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurface,
+        title = { Text(title) },
+        text = { Text("This can't be undone.") },
+        confirmButton = {
+            TextButton(onClick = {
+                onDismiss()
+                onConfirm()
+            }) { Text(action, color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
 
