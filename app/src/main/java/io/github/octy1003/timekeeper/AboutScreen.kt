@@ -600,12 +600,6 @@ private fun ColorRow(title: String, subtitle: String, color: Color, onClick: () 
     }
 }
 
-private fun appVersion(context: Context): String = try {
-    context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "?"
-} catch (e: Exception) {
-    "?"
-}
-
 /** Tools for testing. Switched on by tapping the version number 7 times. */
 @Composable
 private fun DeveloperPage(modifier: Modifier, onBack: () -> Unit) {
