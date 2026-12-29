@@ -209,8 +209,8 @@ object Timemaster {
     /** elapsedRealtime() of the first answer in the list, 0 while it is empty */
     var sessionStartAt by mutableLongStateOf(0L)
         private set
-    /** requests still waiting for their answer */
-    var inFlight by mutableIntStateOf(0)
+    /** elapsedRealtime() when the measurements were last deleted: the age line doesn't reach back past it */
+    var clearedAt by mutableLongStateOf(0L)
         private set
     /** elapsedRealtime() of the oldest answer that went into [shown] */
     var shownOldestAt by mutableLongStateOf(0L)
@@ -457,6 +457,7 @@ object Timemaster {
 
     fun clearHistory() {
         points.clear()
+        clearedAt = SystemClock.elapsedRealtime()
         sessionStartAt = 0L
         historyVersion++
         shownHistoryVersion = historyVersion
@@ -674,7 +675,6 @@ object Timemaster {
     private fun query(server: TmServer) {
         NtpGate.note(server.host)
         server.lastRequestAt = SystemClock.elapsedRealtime()
-        inFlight++
         scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
@@ -709,8 +709,6 @@ object Timemaster {
                     is SocketTimeoutException -> "no answer"
                     else -> e.message ?: "failed"
                 }
-            } finally {
-                inFlight--
             }
         }
     }

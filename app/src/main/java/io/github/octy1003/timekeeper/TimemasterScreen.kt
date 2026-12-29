@@ -214,9 +214,12 @@ private fun SessionFooter() {
             delay(1000)
         }
     }
-    fun seconds(at: Long) = "${(now - at).coerceAtLeast(0L) / 1000} s"
+    fun age(at: Long) = (now - maxOf(at, Timemaster.clearedAt)).coerceAtLeast(0L)
+    fun seconds(at: Long) = "${age(at) / 1000} s"
     if (Timemaster.shown != null && Timemaster.shownOldestAt > 0L) {
-        val newest = if (Timemaster.inFlight > 0) "now" else seconds(Timemaster.shownAnswerAt)
+        // "now" until two requests' worth of time (plus the display's own delay) has passed without an answer
+        val fresh = now - Timemaster.shownAnswerAt <= 2 * Timemaster.stepMs + Timemaster.displayIntervalMs
+        val newest = if (fresh) "now" else seconds(Timemaster.shownAnswerAt)
         Text("${seconds(Timemaster.shownOldestAt)}–$newest", fontSize = 13.sp, fontFamily = CalMono, color = mutedColor())
     }
     val start = Timemaster.sessionStartAt
