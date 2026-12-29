@@ -15,6 +15,21 @@ object NtpGate {
     private val refused = HashSet<String>() // said DENY or RSTR; forgotten when the app restarts
     private var prefs: SharedPreferences? = null
 
+    private val answers = HashMap<String, NtpSample>()
+
+    /** Called when an answer comes in, so the other tab can take it. */
+    val onAnswer = ArrayList<() -> Unit>()
+
+    /** The answer to the last request to [host], while that request is younger than 15 s. */
+    fun answer(host: String): NtpSample? = if (lastAsked(host) == null) null else answers[host]
+
+    fun answered(host: String, sample: NtpSample) {
+        // only for a server that is on the list already: it gets there before the request goes out
+        if (host !in asked) return
+        answers[host] = sample
+        onAnswer.forEach { it() }
+    }
+
     fun init(context: Context) {
         if (prefs != null) return
         val p = context.applicationContext.getSharedPreferences("timekeeper", Context.MODE_PRIVATE)
@@ -38,6 +53,8 @@ object NtpGate {
     fun note(host: String) {
         val now = SystemClock.elapsedRealtime()
         asked.values.removeAll { now - it >= MIN_GAP_MS }
+        answers.remove(host) // the old answer belongs to the old request
+        answers.keys.retainAll(asked.keys)
         asked[host] = now
         // saved, so closing and reopening the app doesn't forget it
         prefs?.edit()?.putString("ntpAsked", asked.entries.joinToString("\n") { "${it.key}|${it.value}" })?.apply()

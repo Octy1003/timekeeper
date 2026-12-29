@@ -99,11 +99,11 @@ internal fun rememberServerFiles(): ServerFiles {
     val day = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date())
     return ServerFiles(
         exportAll = {
-            pending = ServerLists.exportText()
+            pending = stampJson(context, ServerLists.exportText())
             saver.launch("Timekeeper-servers-$day.json")
         },
         exportList = { list ->
-            pending = ServerLists.exportText(setOf(list.id))
+            pending = stampJson(context, ServerLists.exportText(setOf(list.id)))
             saver.launch("Timekeeper-servers-${fileSafe(list.name)}-$day.json")
         },
         importFile = { opener.launch(arrayOf("*/*")) },

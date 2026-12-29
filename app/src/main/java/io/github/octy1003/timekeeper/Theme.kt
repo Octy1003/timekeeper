@@ -28,7 +28,7 @@ import androidx.core.view.WindowCompat
 import kotlin.math.max
 import kotlin.math.min
 
-enum class ThemeMode { Mint, MaterialYou, Custom }
+enum class ThemeMode { BlackAndWhite, MaterialYou, Custom }
 
 /** Dark, light, or whatever the phone is set to. */
 enum class Brightness { System, Light, Dark }
@@ -48,8 +48,7 @@ val MaterialYouAvailable: Boolean get() = Build.VERSION.SDK_INT >= 31
  * secondary = text and icons drawn on the background
  */
 object ThemeSettings {
-    /** Material You when the phone can do it, mint otherwise. */
-    private val defaultMode: ThemeMode get() = if (MaterialYouAvailable) ThemeMode.MaterialYou else ThemeMode.Mint
+    private val defaultMode = ThemeMode.BlackAndWhite
 
     var mode by mutableStateOf(defaultMode)
         private set
@@ -84,6 +83,12 @@ object ThemeSettings {
         primary = Color(p.getInt("themePrimary", MintColor.toArgb()))
         secondary = Color(p.getInt("themeSecondary", MintColor.toArgb()))
         pureBlack = p.getBoolean("themePureBlack", true)
+        // whoever had picked mint keeps it, now as custom colors
+        if (p.getString("themeMode", null) == "Mint") {
+            selectMode(ThemeMode.Custom)
+            selectPrimary(MintColor)
+            selectSecondary(MintColor)
+        }
     }
 
     fun selectMode(value: ThemeMode) {
@@ -227,7 +232,10 @@ fun ClockTheme(content: @Composable () -> Unit) {
             clockScheme(dynamic.primary, dynamic.primary, pure, !dark)
         }
         mode == ThemeMode.Custom -> clockScheme(ThemeSettings.primary, ThemeSettings.secondary, pure, !dark)
-        else -> clockScheme(MintColor, MintColor, pure, !dark)
+        else -> {
+            val ink = if (dark) Color.White else Color.Black
+            clockScheme(ink, ink, pure, !dark)
+        }
     }
 
     // status bar and navigation bar icons must follow the app's brightness, not the phone's

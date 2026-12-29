@@ -146,7 +146,11 @@ fun TimemasterScreen(modifier: Modifier = Modifier) {
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = CalDims.SidePadding, vertical = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-            ) { main() }
+            ) {
+                main()
+                Spacer(Modifier.height(16.dp))
+                SessionFooter()
+            }
             chart(
                 Modifier
                     .weight(1f)
@@ -165,6 +169,8 @@ fun TimemasterScreen(modifier: Modifier = Modifier) {
             main()
             Spacer(Modifier.height(40.dp))
             chart(Modifier.fillMaxWidth().height(380.dp))
+            Spacer(Modifier.height(16.dp))
+            SessionFooter()
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -196,6 +202,31 @@ fun TimemasterScreen(modifier: Modifier = Modifier) {
             onDismiss = { showFilm = false },
         )
     }
+}
+
+/** How old the answers behind the number are (oldest–newest), and how long the list has been collecting. */
+@Composable
+private fun SessionFooter() {
+    var now by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = SystemClock.elapsedRealtime()
+            delay(1000)
+        }
+    }
+    fun seconds(at: Long) = "${(now - at).coerceAtLeast(0L) / 1000} s"
+    if (Timemaster.shown != null && Timemaster.shownOldestAt > 0L) {
+        val newest = if (Timemaster.inFlight > 0) "now" else seconds(Timemaster.shownAnswerAt)
+        Text("${seconds(Timemaster.shownOldestAt)}–$newest", fontSize = 13.sp, fontFamily = CalMono, color = mutedColor())
+    }
+    val start = Timemaster.sessionStartAt
+    val s = if (start == 0L) 0L else (now - start).coerceAtLeast(0L) / 1000
+    val length = when {
+        s >= 3600 -> "${s / 3600} h ${s / 60 % 60} min"
+        s >= 60 -> "${s / 60} min ${s % 60} s"
+        else -> "$s s"
+    }
+    Text("Session length: $length", fontSize = 13.sp, fontFamily = CalMono, color = mutedColor())
 }
 
 /** The title, the server list, the formula line and the clock: everything above the histogram. */
@@ -535,7 +566,7 @@ private fun rateLabel(): String {
     if (Timemaster.requestsPaused) return "stopped"
     val n = Timemaster.enabledServers.count { !it.blocked }
     if (n == 0) return "–"
-    return String.format(Locale.ROOT, "%.1f s/request", Timemaster.perServerSec / n.toDouble())
+    return String.format(Locale.ROOT, "%.1f s/request", Timemaster.stepMs / 1000.0)
 }
 
 // ---- the middle section -----------------------------------------------------------------------------

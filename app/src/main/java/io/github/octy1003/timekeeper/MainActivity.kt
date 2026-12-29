@@ -88,12 +88,12 @@ class MainActivity : ComponentActivity() {
     // Measure the clock only while the app is on screen.
     override fun onStart() {
         super.onStart()
-        Calibrator.start()
+        Calibrator.setAppVisible(true)
         Timemaster.setAppVisible(true)
     }
 
     override fun onStop() {
-        Calibrator.stop()
+        Calibrator.setAppVisible(false)
         Timemaster.setAppVisible(false)
         super.onStop()
     }

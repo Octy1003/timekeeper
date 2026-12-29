@@ -1,5 +1,6 @@
 package io.github.octy1003.timekeeper
 
+import android.provider.Settings
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -150,6 +151,7 @@ private class DriftFiles(
     val exportAll: () -> Unit,
     val exportOne: (DriftDevice) -> Unit,
     val importFile: () -> Unit,
+    val exportDamaged: (java.io.File) -> Unit,
 )
 
 private fun safeFileName(name: String): String {
@@ -164,6 +166,12 @@ fun DriftScreen(modifier: Modifier = Modifier) {
     // the open page lives in the store, which remembers it across app starts
     val device = DriftStore.devices.firstOrNull { it.id == DriftStore.openId }
     BackHandler(enabled = device != null) { DriftStore.open(-1L) }
+    LaunchedEffect(DriftStore.justSetAside) {
+        if (DriftStore.justSetAside) {
+            Toast.makeText(context, "The Drift data couldn't be read. It is kept: see “Export damaged file” in the Drift menu.", Toast.LENGTH_LONG).show()
+            DriftStore.justSetAside = false
+        }
+    }
     LaunchedEffect(DriftStore.saveFailed) {
         if (DriftStore.saveFailed) {
             Toast.makeText(context, "Could not save! The last change will be lost when the app closes.", Toast.LENGTH_LONG).show()
@@ -204,14 +212,18 @@ fun DriftScreen(modifier: Modifier = Modifier) {
     val files = remember {
         DriftFiles(
             exportAll = {
-                pendingExport = DriftStore.exportText(null)
+                pendingExport = stampJson(context, DriftStore.exportText(null))
                 saver.launch("timekeeper-drift-${LocalDate.now()}.json")
             },
             exportOne = { d ->
-                pendingExport = DriftStore.exportText(setOf(d.id))
+                pendingExport = stampJson(context, DriftStore.exportText(setOf(d.id)))
                 saver.launch("${safeFileName(d.name)}-${LocalDate.now()}.json")
             },
             importFile = { opener.launch(arrayOf("*/*")) },
+            exportDamaged = { f ->
+                pendingExport = try { f.readText() } catch (e: Exception) { "" }
+                saver.launch("drift-damaged-${LocalDate.now()}.json")
+            },
         )
     }
     if (device == null) {
@@ -283,6 +295,9 @@ private fun DriftList(modifier: Modifier, files: DriftFiles, onOpen: (Long) -> U
                     MenuRow("Add a timekeeper", "A wristwatch, a wall clock, anything with a clock.") { menu = false; adding = true }
                     MenuRow("Import", "Add the timekeepers of a file you exported before.") { menu = false; files.importFile() }
                     MenuRow("Export all", "Save every timekeeper and its measurements to a file.") { menu = false; files.exportAll() }
+                    DriftStore.damagedFiles().forEach { f ->
+                        MenuRow("Export damaged file", "Data the app couldn't read, set aside on ${driftDateFullText(f.lastModified())}.") { menu = false; files.exportDamaged(f) }
+                    }
                 }
             },
             confirmButton = { TextButton(onClick = { menu = false }) { Text("Close") } },
@@ -478,6 +493,7 @@ private fun DeviceDialog(device: DriftDevice?, onDismiss: () -> Unit, onSaved: (
     var icon by remember { mutableStateOf(device?.icon ?: "watch") }
     var notes by remember { mutableStateOf(device?.notes ?: "") }
     var sure by remember { mutableStateOf(false) }
+    var sureAll by remember { mutableStateOf(false) }
     EditDialog(
         title = if (device == null) "New timekeeper" else "Timekeeper",
         saveEnabled = name.isNotBlank(),
@@ -510,6 +526,24 @@ private fun DeviceDialog(device: DriftDevice?, onDismiss: () -> Unit, onSaved: (
         )
         if (device != null && onExport != null) {
             TextButton(onClick = onExport) { Text("Export this timekeeper") }
+        }
+        if (device != null) {
+            val n = DriftStore.entries.count { it.deviceId == device.id }
+            if (n > 0) {
+                TextButton(onClick = {
+                    if (sureAll) {
+                        DriftStore.removeEntriesOf(device.id)
+                        sureAll = false
+                    } else {
+                        sureAll = true
+                    }
+                }) {
+                    Text(
+                        if (sureAll) "Tap again to delete all $n measurements" else "Delete all measurements",
+                        color = if (sureAll) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
         }
         if (device != null && !device.builtIn) {
             val count = DriftStore.entries.count { it.deviceId == device.id }
@@ -631,6 +665,8 @@ private fun EntryDialog(device: DriftDevice, entry: DriftEntry?, onDismiss: () -
     var notes by remember { mutableStateOf(entry?.notes ?: "") }
     var hint by remember { mutableStateOf<String?>(null) }
     var sure by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val autoTime = remember { Settings.Global.getInt(context.contentResolver, Settings.Global.AUTO_TIME, 0) == 1 }
 
     // takes the numbers of the tab, as they are now; returns what to tell the user if there are none
     fun prefill(src: DriftSource): String? {
@@ -704,8 +740,14 @@ private fun EntryDialog(device: DriftDevice, entry: DriftEntry?, onDismiss: () -
                     }
                 }
             }
-            Text("Calibrate and Timemaster fill in their numbers as they are now.", fontSize = 12.sp, color = mutedColor())
+            Text("Calibrate and Timemaster fill in their newest numbers.", fontSize = 12.sp, color = mutedColor())
             if (hint != null) Text(hint ?: "", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+            if (device.builtIn && autoTime) {
+                Text(
+                    "“Automatic date and time” is on: the phone corrects its clock by itself, so this may not show its real drift.",
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.error,
+                )
+            }
         }
         if (source == DriftSource.Manual) {
             Text("How you read it", fontSize = 13.sp, color = mutedColor())

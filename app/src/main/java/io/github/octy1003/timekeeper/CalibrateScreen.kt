@@ -1,5 +1,6 @@
 package io.github.octy1003.timekeeper
 
+import androidx.compose.runtime.DisposableEffect
 import android.os.SystemClock
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -70,6 +71,10 @@ import kotlinx.coroutines.delay
 
 @Composable
 fun CalibrateScreen(modifier: Modifier = Modifier) {
+    DisposableEffect(Unit) {
+        Calibrator.setScreenOpen(true)
+        onDispose { Calibrator.setScreenOpen(false) }
+    }
     var showServers by remember { mutableStateOf(false) }
     var showIntervals by remember { mutableStateOf(false) }
     var showZones by remember { mutableStateOf(false) }
@@ -490,6 +495,24 @@ private fun IntervalOptions(onDismiss: () -> Unit) {
 @Composable
 private fun IntervalSwitches() {
     Column {
+        Text("Ask while…", fontSize = 13.sp, color = mutedColor())
+        listOf(false to "only this tab is open", true to "the app is open (any tab)").forEach { (wholeApp, label) ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .selectable(selected = wholeApp == Calibrator.askWhileAppOpen, role = Role.RadioButton) { Calibrator.selectAskWhileAppOpen(wholeApp) }
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = wholeApp == Calibrator.askWhileAppOpen,
+                    onClick = null,
+                    colors = RadioButtonDefaults.colors(unselectedColor = mutedColor()),
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(label, fontFamily = CalMono, fontSize = 14.sp)
+            }
+        }
         Row(
             Modifier
                 .fillMaxWidth()

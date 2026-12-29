@@ -195,6 +195,13 @@ object DriftStore {
         prefs?.edit()?.putLong("driftOpen", id)?.apply()
     }
 
+    /** True right after a damaged file was set aside; the screen says so once. */
+    var justSetAside by mutableStateOf(false)
+
+    /** Damaged data files that were set aside, newest first. */
+    fun damagedFiles(): List<File> =
+        file?.parentFile?.listFiles { f -> f.name.startsWith("drift.broken") }?.sortedByDescending { it.lastModified() } ?: emptyList()
+
     fun init(context: Context) {
         if (file != null) return
         prefs = context.applicationContext.getSharedPreferences("timekeeper", Context.MODE_PRIVATE)
@@ -205,7 +212,8 @@ object DriftStore {
                 load(f.readText())
             } catch (e: Exception) {
                 // never throw the data away: keep the file as it was and start empty
-                f.renameTo(File(f.parentFile, "drift.broken.json"))
+                // its own name each time, so a second damaged file doesn't replace the first
+                justSetAside = f.renameTo(File(f.parentFile, "drift.broken-${System.currentTimeMillis()}.json"))
                 devices.clear()
                 entries.clear()
             }
@@ -345,6 +353,11 @@ object DriftStore {
             val i = entries.indexOfFirst { it.id == entry.id }
             if (i >= 0) entries[i] = entry else entries.add(entry)
         }
+        save()
+    }
+
+    fun removeEntriesOf(deviceId: Long) {
+        entries.removeAll { it.deviceId == deviceId }
         save()
     }
 

@@ -68,6 +68,31 @@ object Calibrator {
         private set
     var allowFast by mutableStateOf(false)
         private set
+    /** false: only measures while the Calibrate tab is open */
+    var askWhileAppOpen by mutableStateOf(true)
+        private set
+    private var appVisible = false
+    private var screenOpen = false
+
+    fun selectAskWhileAppOpen(value: Boolean) {
+        askWhileAppOpen = value
+        prefs?.edit()?.putBoolean("calAskWholeApp", value)?.apply()
+        reconcile()
+    }
+
+    fun setAppVisible(value: Boolean) {
+        appVisible = value
+        reconcile()
+    }
+
+    fun setScreenOpen(value: Boolean) {
+        screenOpen = value
+        reconcile()
+    }
+
+    private fun reconcile() {
+        if (appVisible && (screenOpen || askWhileAppOpen)) start() else stop()
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val wake = Channel<Unit>(Channel.CONFLATED)
@@ -86,6 +111,8 @@ object Calibrator {
         val p = context.applicationContext.getSharedPreferences("timekeeper", Context.MODE_PRIVATE)
         prefs = p
         NtpGate.init(context)
+        NtpGate.onAnswer.add { wake.trySend(Unit) }
+        askWhileAppOpen = p.getBoolean("calAskWholeApp", true)
         server = p.getString("server", DEFAULT_SERVER) ?: DEFAULT_SERVER
         intervalSec = p.getInt("intervalSec", DEFAULT_INTERVAL_SEC).coerceAtLeast(MIN_GAP_MS.toInt() / 1000)
         autoPaused = p.getBoolean("autoPaused", false)
@@ -93,14 +120,18 @@ object Calibrator {
         if (!allowFast && intervalSec < 30) intervalSec = 30
     }
 
-    fun start() {
+    private fun start() {
         if (job?.isActive == true) return
         // opening the app measures right away, unless we asked this server less than 15 s ago
-        if (!paused && !autoPaused && !NtpGate.isRefused(server) && NtpGate.lastAsked(server) == null) pollRequested = true
+        if (!paused && !autoPaused && !NtpGate.isRefused(server) && NtpGate.lastAsked(server) == null) {
+            // coming back to the tab doesn't measure again while the last answer is younger than the interval
+            val age = recent.lastOrNull()?.let { SystemClock.elapsedRealtime() - it.measuredAtElapsedMs }
+            if (age == null || age >= intervalSec * 1000L) pollRequested = true
+        }
         job = scope.launch { pollLoop() }
     }
 
-    fun stop() {
+    private fun stop() {
         job?.cancel()
         job = null
     }
@@ -191,6 +222,16 @@ object Calibrator {
                 val earliest = if (last == null) 0L else last + MIN_GAP_MS
                 // a server we have no answer from yet is measured as soon as the 15 s rule allows
                 val pulledForward = pollRequested || (!autoPaused && sample == null && failures == 0)
+                // Timemaster has just asked this server: take its answer instead of asking again
+                val lent = NtpGate.answer(host)
+                if (lent != null && !held && !paused && !autoPaused &&
+                    lent.measuredAtElapsedMs > (recent.lastOrNull()?.measuredAtElapsedMs ?: 0L)
+                ) {
+                    lastRequestAt[host] = lent.measuredAtElapsedMs
+                    pollRequested = false
+                    accept(lent)
+                    continue
+                }
                 // refused while Timemaster was asking: stop here too
                 if (!pollRequested && NtpGate.isRefused(host)) {
                     paused = true
@@ -246,6 +287,15 @@ object Calibrator {
         TimeSource.setServerMinusBootNs(best.serverMinusBootNs)
     }
 
+    private fun accept(result: NtpSample) {
+        failures = 0
+        recent.add(result)
+        while (recent.size > KEEP_ANSWERS) recent.removeAt(0)
+        problem = null
+        // While the film view is open the clocks stay as they are: the answer waits in the list.
+        if (!held) applyBest()
+    }
+
     private suspend fun measure(host: String) {
         measuring = true
         queued = false
@@ -256,14 +306,8 @@ object Calibrator {
             val result = withContext(Dispatchers.IO) {
                 NtpClient.query(host, nowElapsedMs = { SystemClock.elapsedRealtime() })
             }
-            failures = 0
-            if (host == server) {
-                recent.add(result)
-                while (recent.size > KEEP_ANSWERS) recent.removeAt(0)
-                problem = null
-                // While the film view is open the clocks stay as they are: the answer waits in the list.
-                if (!held) applyBest()
-            }
+            if (host == server) accept(result) else failures = 0
+            NtpGate.answered(host, result)
         } catch (e: CancellationException) {
             throw e
         } catch (e: NtpException) {

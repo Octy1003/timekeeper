@@ -219,14 +219,14 @@ private fun AppearancePage(modifier: Modifier, onBack: () -> Unit) {
                 { ThemeSettings.selectMode(ThemeMode.MaterialYou) },
                 Modifier.weight(1f),
             )
-            ModePill("Mint", mode == ThemeMode.Mint, true, { ThemeSettings.selectMode(ThemeMode.Mint) }, Modifier.weight(1f))
+            ModePill("Black & white", mode == ThemeMode.BlackAndWhite, true, { ThemeSettings.selectMode(ThemeMode.BlackAndWhite) }, Modifier.weight(1f))
             ModePill("Custom", mode == ThemeMode.Custom, true, { ThemeSettings.selectMode(ThemeMode.Custom) }, Modifier.weight(1f))
         }
         Text(
             when {
-                mode == ThemeMode.Mint -> "The look from the mockups."
+                mode == ThemeMode.BlackAndWhite -> "Plain and high in contrast."
                 mode == ThemeMode.MaterialYou && MaterialYouAvailable -> "Follows your wallpaper colors."
-                mode == ThemeMode.MaterialYou -> "Needs Android 12 or newer, so mint is used."
+                mode == ThemeMode.MaterialYou -> "Needs Android 12 or newer, so black and white is used."
                 else -> "Pick your own colors."
             },
             fontSize = 13.sp,
@@ -247,14 +247,8 @@ private fun AppearancePage(modifier: Modifier, onBack: () -> Unit) {
                     onClick = { savingPalette = true },
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
                 ) { Text("Save palette", fontFamily = AboutMono) }
-                TextButton(
-                    onClick = {
-                        ThemeSettings.selectPrimary(MintColor)
-                        ThemeSettings.selectSecondary(MintColor)
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
-                ) { Text("Reset to mint", fontFamily = AboutMono) }
             }
+            PaletteRow(SavedPalette("Mint", MintColor, MintColor), builtIn = true)
             ThemeSettings.palettes.toList().forEach { palette -> PaletteRow(palette) }
         }
 
@@ -370,12 +364,6 @@ private fun CustomValuesPage(modifier: Modifier, onBack: () -> Unit, onOpenList:
 
         ServerListsSection(onOpenList)
 
-        SectionTitle("Measuring")
-        SwitchRow(
-            "Allow a 15 s interval",
-            "Adds the fastest option to the interval list. It is the minimum the standard allows, so use it for short sessions.",
-            Calibrator.allowFast,
-        ) { Calibrator.selectAllowFast(it) }
     }
     if (addingLocation) AddLocationDialog(onDismiss = { addingLocation = false })
     removing?.let { place ->
@@ -437,7 +425,7 @@ private fun SwitchRow(title: String, detail: String, checked: Boolean, onChange:
 }
 
 @Composable
-private fun PaletteRow(palette: SavedPalette) {
+private fun PaletteRow(palette: SavedPalette, builtIn: Boolean = false) {
     val outline = MaterialTheme.colorScheme.outline
     var deleting by remember { mutableStateOf(false) }
     if (deleting) {
@@ -456,7 +444,7 @@ private fun PaletteRow(palette: SavedPalette) {
         Box(Modifier.size(28.dp).clip(CircleShape).background(palette.secondary).border(1.dp, outline, CircleShape))
         Spacer(Modifier.width(12.dp))
         Text(palette.name, fontSize = 14.sp, fontFamily = AboutMono, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-        TextButton(
+        if (!builtIn) TextButton(
             onClick = { deleting = true },
             modifier = Modifier.semantics { contentDescription = "Delete ${palette.name}" },
             colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
@@ -467,7 +455,7 @@ private fun PaletteRow(palette: SavedPalette) {
 @Composable
 private fun SavePaletteDialog(onDismiss: () -> Unit) {
     var name by remember { mutableStateOf("") }
-    fun exists(n: String) = ThemeSettings.palettes.any { it.name.equals(n, ignoreCase = true) }
+    fun exists(n: String) = n.equals("Mint", ignoreCase = true) || ThemeSettings.palettes.any { it.name.equals(n, ignoreCase = true) }
     val typed = name.trim()
     val taken = typed.isNotEmpty() && exists(typed)
     // with no name it is "My palette", "My palette 2"... whichever is free
@@ -635,6 +623,11 @@ private fun DeveloperPage(modifier: Modifier, onBack: () -> Unit) {
             ViewSettings.showFps,
             { ViewSettings.selectShowFps(it) },
         )
+        SwitchRow(
+            "Allow a 15 s interval",
+            "Adds the fastest option to the interval list. It is the minimum the standard allows, so use it for short sessions.",
+            Calibrator.allowFast,
+        ) { Calibrator.selectAllowFast(it) }
         ModePill(
             "Hide developer options",
             false,

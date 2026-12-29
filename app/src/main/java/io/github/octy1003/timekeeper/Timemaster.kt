@@ -186,7 +186,7 @@ object Timemaster {
     var shownAt by mutableLongStateOf(0L)
         private set
     /** elapsedRealtime() of the newest answer that went into [shown] */
-    var shownAnswerAt = 0L
+    var shownAnswerAt by mutableLongStateOf(0L)
         private set
 
     /** How wide one column of the histogram is, in ms. 0 picks a width that fits the data. */
@@ -202,6 +202,18 @@ object Timemaster {
         private set
     /** Counts up whenever an answer is added or the data is cleared, so screens know to redraw. */
     var historyVersion by mutableIntStateOf(0)
+        private set
+    /** [historyVersion] as the screen sees it: it follows "Update the display every…" */
+    var shownHistoryVersion by mutableIntStateOf(0)
+        private set
+    /** elapsedRealtime() of the first answer in the list, 0 while it is empty */
+    var sessionStartAt by mutableLongStateOf(0L)
+        private set
+    /** requests still waiting for their answer */
+    var inFlight by mutableIntStateOf(0)
+        private set
+    /** elapsedRealtime() of the oldest answer that went into [shown] */
+    var shownOldestAt by mutableLongStateOf(0L)
         private set
     private val points = ArrayDeque<TmPoint>()
 
@@ -251,6 +263,7 @@ object Timemaster {
         val p = context.applicationContext.getSharedPreferences("timekeeper", Context.MODE_PRIVATE)
         prefs = p
         NtpGate.init(context)
+        NtpGate.onAnswer.add { wake.trySend(Unit) }
         perServerSec = p.getInt("tmPerServerSec", 30).coerceAtLeast(15)
         requestsPaused = p.getBoolean("tmPaused", false)
         askWhileAppOpen = p.getBoolean("tmAskWholeApp", false)
@@ -402,7 +415,10 @@ object Timemaster {
         displayIntervalMs = ms.coerceAtLeast(0)
         prefs?.edit()?.putInt("tmDisplayMs", displayIntervalMs)?.apply()
         displayWake.trySend(Unit)
-        if (displayIntervalMs == 0) publish()
+        if (displayIntervalMs == 0) {
+            publish()
+            shownHistoryVersion = historyVersion
+        }
     }
 
     fun selectHistBinMs(ms: Int) {
@@ -437,16 +453,19 @@ object Timemaster {
         )
     }
 
-    val historyCount: Int get() = if (historyVersion >= 0) points.size else 0
+    val historyCount: Int get() = if (shownHistoryVersion >= 0) points.size else 0
 
     fun clearHistory() {
         points.clear()
+        sessionStartAt = 0L
         historyVersion++
+        shownHistoryVersion = historyVersion
     }
 
     private fun record(host: String, sample: NtpSample): TmPoint {
         val point = TmPoint(host, -sample.offsetNs / 1e9, sample.errorNs / 1e9)
         points.addLast(point)
+        if (sessionStartAt == 0L) sessionStartAt = SystemClock.elapsedRealtime()
         while (points.size > HISTORY_MAX) points.removeFirst()
         historyVersion++
         return point
@@ -578,6 +597,16 @@ object Timemaster {
                     it.problem = "refused us"
                 }
             }
+            // answers Calibrate got from our servers in the last 15 s count as ours
+            if (!held && !requestsPaused) {
+                askable.forEach { s ->
+                    val lent = NtpGate.answer(s.host)
+                    if (lent != null && lent.measuredAtElapsedMs > (s.sample?.measuredAtElapsedMs ?: 0L)) {
+                        s.lastRequestAt = lent.measuredAtElapsedMs
+                        accept(s, lent)
+                    }
+                }
+            }
             val list = askable
             if (held || requestsPaused || list.isEmpty()) {
                 activeHost = null
@@ -614,37 +643,45 @@ object Timemaster {
         }
     }
 
+    /** Takes in an answer from [server], whether we asked for it or Calibrate did. */
+    private fun accept(server: TmServer, result: NtpSample) {
+        var recorded: TmPoint? = null
+        if (result.stratum > MAX_STRATUM) {
+            // 15 and 16 mean "not synchronized": its time is not to be trusted, so it counts for nothing
+            server.failures++
+            server.sample = null
+            server.ignoredStratum = result.stratum
+            server.problem = "stratum ${result.stratum}: not synchronized, ignored"
+        } else {
+            server.failures = 0
+            server.ignoredStratum = 0
+            server.sample = result
+            server.problem = null
+            lastResult = result
+            recorded = record(server.host, result)
+        }
+        recompute()
+        // was this answer part of the estimate made right after it arrived? (the histogram draws the others hollow)
+        val point = recorded
+        if (point != null) {
+            point.seen = lastMoved
+            evaluate(point)
+            historyVersion++
+        }
+        if (displayIntervalMs <= 0) shownHistoryVersion = historyVersion
+    }
+
     private fun query(server: TmServer) {
         NtpGate.note(server.host)
         server.lastRequestAt = SystemClock.elapsedRealtime()
+        inFlight++
         scope.launch {
-            var recorded: TmPoint? = null
             try {
                 val result = withContext(Dispatchers.IO) {
                     NtpClient.query(server.host, nowElapsedMs = { SystemClock.elapsedRealtime() })
                 }
-                if (result.stratum > MAX_STRATUM) {
-                    // 15 and 16 mean "not synchronized": its time is not to be trusted, so it counts for nothing
-                    server.failures++
-                    server.sample = null
-                    server.ignoredStratum = result.stratum
-                    server.problem = "stratum ${result.stratum}: not synchronized, ignored"
-                } else {
-                    server.failures = 0
-                    server.ignoredStratum = 0
-                    server.sample = result
-                    server.problem = null
-                    lastResult = result
-                    recorded = record(server.host, result)
-                }
-                recompute()
-                // was this answer part of the estimate made right after it arrived? (the histogram draws the others hollow)
-                val point = recorded
-                if (point != null) {
-                    point.seen = lastMoved
-                    evaluate(point)
-                    historyVersion++
-                }
+                accept(server, result)
+                if (server.sample === result) NtpGate.answered(server.host, result)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: NtpException) {
@@ -672,6 +709,8 @@ object Timemaster {
                     is SocketTimeoutException -> "no answer"
                     else -> e.message ?: "failed"
                 }
+            } finally {
+                inFlight--
             }
         }
     }
@@ -688,6 +727,7 @@ object Timemaster {
                 // moved to this moment first, so a step of the phone's clock shows up even between two requests
                 recompute()
                 publish()
+                shownHistoryVersion = historyVersion
             }
         }
     }
@@ -782,7 +822,10 @@ object Timemaster {
             return
         }
         shown = c
-        shownAnswerAt = lastResult?.measuredAtElapsedMs ?: shownAnswerAt
+        if (lastMoved.isNotEmpty()) {
+            shownOldestAt = lastMoved.minOf { it.measuredAtElapsedMs }
+            shownAnswerAt = lastMoved.maxOf { it.measuredAtElapsedMs }
+        }
         shownServerMinusBootNs = combinedServerMinusBootNs
         shownAt = SystemClock.elapsedRealtime()
     }

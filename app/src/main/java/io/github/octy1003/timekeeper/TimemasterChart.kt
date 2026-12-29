@@ -1,5 +1,6 @@
 package io.github.octy1003.timekeeper
 
+import java.time.LocalDate
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -480,7 +481,7 @@ internal fun ChartPanel(
     onStyle: () -> Unit,
     modifier: Modifier,
 ) {
-    val version = Timemaster.historyVersion
+    val version = Timemaster.shownHistoryVersion
     val data = remember(version, scope) { Timemaster.snapshot(scope) }
     val binMs = Timemaster.histBinMs
     val style = Timemaster.histStyle
@@ -651,7 +652,7 @@ internal fun LogDialog(scope: String?, points: List<TmPoint>, onDismiss: () -> U
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         val ok = try {
-            context.contentResolver.openOutputStream(uri, "wt")?.bufferedWriter()?.use { it.write(csvText(newestFirst.asReversed())) } != null
+            context.contentResolver.openOutputStream(uri, "wt")?.bufferedWriter()?.use { it.write("# ${exportStamp(context)}\n" + csvText(newestFirst.asReversed())) } != null
         } catch (e: Exception) {
             false
         }
@@ -691,7 +692,8 @@ internal fun LogDialog(scope: String?, points: List<TmPoint>, onDismiss: () -> U
                     )
                 }
                 if (newestFirst.isEmpty()) {
-                    Text("Nothing yet.", color = mutedColor())
+                    // as tall as the full list, so the buttons don't jump when answers arrive
+                    Box(Modifier.fillMaxWidth().height(360.dp)) { Text("Nothing yet.", color = mutedColor()) }
                 } else {
                     LazyColumn(Modifier.fillMaxWidth().height(360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(newestFirst) { p ->
@@ -719,7 +721,7 @@ internal fun LogDialog(scope: String?, points: List<TmPoint>, onDismiss: () -> U
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
         dismissButton = {
             TextButton(
-                onClick = { saver.launch("timemaster-log.csv") },
+                onClick = { saver.launch("timemaster-log-${LocalDate.now()}.csv") },
                 enabled = newestFirst.isNotEmpty(),
             ) { Text("Export CSV") }
         },

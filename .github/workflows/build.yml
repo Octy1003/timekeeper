@@ -45,8 +45,11 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleRelease --stacktrace
 
+      - name: Name the APK
+        run: cp app/build/outputs/apk/release/app-release.apk "Timekeeper-0.1.${GITHUB_RUN_NUMBER}.apk"
+
       - name: SHA-256 of the APK
-        run: sha256sum app/build/outputs/apk/release/app-release.apk | tee -a "$GITHUB_STEP_SUMMARY"
+        run: sha256sum Timekeeper-*.apk | tee -a "$GITHUB_STEP_SUMMARY"
 
       # If this fingerprint is the same on every run, updates will install over the old version.
       - name: Signing certificate fingerprint
@@ -58,5 +61,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Timekeeper-apk
-          path: app/build/outputs/apk/release/app-release.apk
+          name: Timekeeper-0.1.${{ github.run_number }}
+          path: Timekeeper-0.1.${{ github.run_number }}.apk
