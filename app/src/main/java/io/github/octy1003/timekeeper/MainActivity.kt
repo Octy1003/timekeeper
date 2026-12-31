@@ -82,6 +82,7 @@ class MainActivity : ComponentActivity() {
         Calibrator.init(applicationContext)
         Timemaster.init(applicationContext)
         DriftStore.init(applicationContext)
+        RebootLog.init(applicationContext)
         setContent { ClockTheme { App() } }
     }
 

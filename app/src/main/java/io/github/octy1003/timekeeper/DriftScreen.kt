@@ -125,7 +125,7 @@ internal val DriftIcons: List<Pair<String, ImageVector>> = listOf(
     "chip" to Icons.Filled.Memory,
 )
 
-private fun iconFor(key: String): ImageVector = DriftIcons.firstOrNull { it.first == key }?.second ?: Icons.Filled.Watch
+internal fun iconFor(key: String): ImageVector = DriftIcons.firstOrNull { it.first == key }?.second ?: Icons.Filled.Watch
 
 // sizes step by the golden ratio, like the rest of the app
 private val NameSize = 22.sp
@@ -329,6 +329,7 @@ private fun MenuRow(title: String, note: String, onClick: () -> Unit) {
 private fun DeviceScreen(modifier: Modifier, device: DriftDevice, files: DriftFiles) {
     val sorted = DriftStore.entriesOf(device.id)
     var editingDevice by remember { mutableStateOf(false) }
+    var showingPanel by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<DriftEntry?>(null) }
     var creating by remember { mutableStateOf(false) }
     var editingGraph by remember { mutableStateOf(false) }
@@ -349,7 +350,7 @@ private fun DeviceScreen(modifier: Modifier, device: DriftDevice, files: DriftFi
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .clickable(onClickLabel = "Edit this timekeeper") { editingDevice = true }
+                .clickable(onClickLabel = "About this timekeeper") { showingPanel = true }
                 .padding(vertical = 8.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
@@ -411,6 +412,16 @@ private fun DeviceScreen(modifier: Modifier, device: DriftDevice, files: DriftFi
         for (e in sorted.asReversed()) {
             EntryRow(e, onClick = { editing = e })
         }
+    }
+    if (showingPanel) {
+        TimekeeperDialog(
+            device,
+            onEdit = {
+                showingPanel = false
+                editingDevice = true
+            },
+            onDismiss = { showingPanel = false },
+        )
     }
     if (editingDevice) DeviceDialog(device, onDismiss = { editingDevice = false }, onExport = { files.exportOne(device) })
     if (creating) EntryDialog(device, null, onDismiss = { creating = false })
@@ -495,7 +506,7 @@ private fun DeviceDialog(device: DriftDevice?, onDismiss: () -> Unit, onSaved: (
     var sure by remember { mutableStateOf(false) }
     var sureAll by remember { mutableStateOf(false) }
     EditDialog(
-        title = if (device == null) "New timekeeper" else "Timekeeper",
+        title = if (device == null) "New timekeeper" else "Edit timekeeper",
         saveEnabled = name.isNotBlank(),
         onDismiss = onDismiss,
         onSave = {
@@ -742,6 +753,12 @@ private fun EntryDialog(device: DriftDevice, entry: DriftEntry?, onDismiss: () -
             }
             Text("Calibrate and Timemaster fill in their newest numbers.", fontSize = 12.sp, color = mutedColor())
             if (hint != null) Text(hint ?: "", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+            if (device.builtIn && isNew) {
+                val last = DriftStore.entries.filter { it.deviceId == device.id }.maxOfOrNull { it.atMs }
+                if (last != null && RebootLog.bootTimeMs() > last) {
+                    Text("The phone has restarted since your last measurement.", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                }
+            }
             if (device.builtIn && autoTime) {
                 Text(
                     "“Automatic date and time” is on: the phone corrects its clock by itself, so this may not show its real drift.",
