@@ -83,6 +83,7 @@ class MainActivity : ComponentActivity() {
         Timemaster.init(applicationContext)
         DriftStore.init(applicationContext)
         RebootLog.init(applicationContext)
+        KeepRunning.apply(applicationContext)
         setContent { ClockTheme { App() } }
     }
 

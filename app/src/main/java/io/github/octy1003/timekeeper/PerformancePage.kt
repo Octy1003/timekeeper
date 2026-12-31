@@ -1,5 +1,10 @@
 package io.github.octy1003.timekeeper
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -69,6 +74,9 @@ fun PerformancePage(modifier: Modifier, onBack: () -> Unit) {
         Toggle("Show milliseconds", "Turning this off also turns off film mode", s.millis) { Performance.change(s.copy(millis = it)) }
         Toggle("Show seconds in Timezones", "", s.seconds) { Performance.change(s.copy(seconds = it)) }
 
+        Heading("Background")
+        KeepRunningSwitch()
+
         Heading("When battery saver is on")
         Choice("Don’t switch", Performance.saverPreset.isEmpty()) { Performance.selectSaverPreset("") }
         names.forEach { name -> Choice("Use “$name”", name == Performance.saverPreset) { Performance.selectSaverPreset(name) } }
@@ -107,6 +115,21 @@ fun PerformancePage(modifier: Modifier, onBack: () -> Unit) {
             },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
         )
+    }
+}
+
+@Composable
+private fun KeepRunningSwitch() {
+    val context = LocalContext.current
+    var on by remember { mutableStateOf(KeepRunning.isOn(context)) }
+    fun set(value: Boolean) {
+        on = value
+        KeepRunning.set(context, value)
+    }
+    // Android 13+ asks before it shows notifications; without it the service runs but stays out of sight
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { set(true) }
+    Toggle("Keep running", "Shows a notification. Nothing is measured in the background yet.", on) { value ->
+        if (value && Build.VERSION.SDK_INT >= 33) ask.launch(Manifest.permission.POST_NOTIFICATIONS) else set(value)
     }
 }
 
