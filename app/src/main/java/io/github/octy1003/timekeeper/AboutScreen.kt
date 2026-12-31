@@ -71,6 +71,7 @@ private const val PageAppearance = 1
 private const val PageValues = 2
 private const val PageCredits = 3
 private const val PageDev = 4
+private const val PagePerformance = 5
 
 @Composable
 fun AboutScreen(modifier: Modifier = Modifier) {
@@ -82,6 +83,7 @@ fun AboutScreen(modifier: Modifier = Modifier) {
     }
     when (page) {
         PageAppearance -> AppearancePage(modifier, onBack = { page = PageHome })
+        PagePerformance -> PerformancePage(modifier) { page = PageHome }
         PageValues ->
             if (listId >= 0L) ServerListPage(listId, modifier, onBack = { listId = -1L })
             else CustomValuesPage(modifier, onBack = { page = PageHome }, onOpenList = { listId = it })
@@ -91,6 +93,7 @@ fun AboutScreen(modifier: Modifier = Modifier) {
             modifier,
             onAppearance = { page = PageAppearance },
             onValues = { page = PageValues },
+            onPerformance = { page = PagePerformance },
             onCredits = { page = PageCredits },
             onDev = { page = PageDev },
         )
@@ -98,7 +101,7 @@ fun AboutScreen(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun AboutHome(modifier: Modifier, onAppearance: () -> Unit, onValues: () -> Unit, onCredits: () -> Unit, onDev: () -> Unit) {
+private fun AboutHome(modifier: Modifier, onAppearance: () -> Unit, onValues: () -> Unit, onPerformance: () -> Unit, onCredits: () -> Unit, onDev: () -> Unit) {
     val context = LocalContext.current
     val version = remember { appVersion(context) }
     // like Android's build number: tap the version 7 times to switch on the developer options
@@ -159,6 +162,7 @@ private fun AboutHome(modifier: Modifier, onAppearance: () -> Unit, onValues: ()
         }
         Spacer(Modifier.height(8.dp))
         MenuRow("Appearance", "Colors, background and which parts of the screen to show", onAppearance)
+        MenuRow("Performance", "Presets for speed or battery life", onPerformance)
         MenuRow("Custom values", "Your places, and your lists of time servers", onValues)
         MenuRow("Credits and licences", "Who made Timekeeper, and what it is built with", onCredits)
         if (ViewSettings.devOptions) {
@@ -285,17 +289,9 @@ private fun AppearancePage(modifier: Modifier, onBack: () -> Unit) {
             ViewSettings.selectShowMap(it)
         }
 
-        SectionTitle("Calibrate stopwatch")
-        Text(
-            "How often the little stopwatch redraws. Faster is smoother, slower saves a little battery.",
-            fontSize = 12.sp,
-            fontFamily = AboutMono,
-            color = mutedText(),
-        )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(0 to "Frame", 100 to "0.1 s", 500 to "0.5 s", 1000 to "1 s", 5000 to "5 s").forEach { (ms, label) ->
-                ModePill(label, ViewSettings.dialRefreshMs == ms, true, { ViewSettings.selectDialRefreshMs(ms) }, Modifier.weight(1f))
-            }
+        SectionTitle("Text")
+        SwitchRow("Replace scrolling text with static text", "Long names wrap or get their own row instead of moving.", ViewSettings.staticText) {
+            ViewSettings.selectStaticText(it)
         }
     }
 

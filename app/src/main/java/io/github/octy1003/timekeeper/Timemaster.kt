@@ -236,7 +236,7 @@ object Timemaster {
     private val askable: List<TmServer> get() = servers.filter { it.active && !it.blocked }
 
     /** ms between two requests, as long as the list stays the same */
-    val stepMs: Long get() = (perServerSec * 1000L / askable.size.coerceAtLeast(1)).coerceAtLeast(250L)
+    val stepMs: Long get() = (perServerSec * 1000L / askable.size.coerceAtLeast(1)).coerceAtLeast(Performance.current.capMs.coerceAtLeast(1).toLong())
 
     /** Server time (unix ns) minus elapsedRealtimeNanos() for the answer being shown; null until something is shown. */
     @Volatile private var shownServerMinusBootNs: Long? = null

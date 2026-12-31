@@ -574,7 +574,9 @@ private fun ScrollingLabel(text: String, modifier: Modifier) {
     val width = remember(text) { measurer.measure(text, style, maxLines = 1, softWrap = false).size.width }
     val fade = 14.dp
     BoxWithConstraints(modifier, contentAlignment = Alignment.CenterStart) {
-        if (width <= constraints.maxWidth) {
+        // with static text the list of servers is left out; the empty box keeps the layout
+        if (!ViewSettings.scrolling) {
+        } else if (width <= constraints.maxWidth) {
             Text(text, style = style, maxLines = 1, softWrap = false)
         } else {
             Text(

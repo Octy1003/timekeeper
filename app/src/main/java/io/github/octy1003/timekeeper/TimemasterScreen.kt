@@ -193,7 +193,7 @@ fun TimemasterScreen(modifier: Modifier = Modifier) {
     }
     if (showBins) BinsDialog(onDismiss = { showBins = false })
     if (showStyle) StyleDialog(onDismiss = { showStyle = false })
-    if (showFilm) {
+    if (showFilm && Performance.current.millis) {
         FilmDialog(
             errorNs = shown?.errorNs,
             syncedAtElapsedMs = Timemaster.lastResult?.measuredAtElapsedMs,
@@ -561,7 +561,7 @@ private fun rateLabel(): String {
     if (Timemaster.requestsPaused) return "stopped"
     val n = Timemaster.enabledServers.count { !it.blocked }
     if (n == 0) return "–"
-    return String.format(Locale.ROOT, "%.1f s/request", Timemaster.stepMs / 1000.0)
+    return String.format(Locale.ROOT, if (Timemaster.stepMs < 1000L) "%.2f s/request" else "%.1f s/request", Timemaster.stepMs / 1000.0)
 }
 
 // ---- the middle section -----------------------------------------------------------------------------

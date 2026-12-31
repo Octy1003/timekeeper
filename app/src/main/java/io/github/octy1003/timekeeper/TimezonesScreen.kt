@@ -237,7 +237,9 @@ private fun CityTicker(cities: List<String>) {
     // BoxWithConstraints knows the width right away, so the very first frame is already the right one
     BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 12.dp)) {
         val moves = textWidth > constraints.maxWidth
-        if (moves) {
+        if (!ViewSettings.scrolling) {
+            Text(text, style = style)
+        } else if (moves) {
             Text(
                 text,
                 style = style,
@@ -307,7 +309,8 @@ private fun clockText(now: Instant, zone: ZoneId): AnnotatedString {
     val local = now.atZone(zone)
     val utcDate = now.atZone(ZoneOffset.UTC).toLocalDate()
     val dayShift = ChronoUnit.DAYS.between(utcDate, local.toLocalDate())
-    val body = "%d:%02d:%02d".format(local.hour, local.minute, local.second)
+    val body = if (Performance.current.seconds) "%d:%02d:%02d".format(local.hour, local.minute, local.second)
+        else "%d:%02d".format(local.hour, local.minute)
     return buildAnnotatedString {
         if (dayShift != 0L) {
             withStyle(SpanStyle(baselineShift = BaselineShift.Superscript, fontSize = Dims.ClockDayMark)) {

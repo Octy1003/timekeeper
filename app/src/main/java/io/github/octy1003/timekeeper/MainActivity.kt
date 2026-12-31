@@ -114,6 +114,20 @@ private fun App() {
     var selected by rememberSaveable { mutableIntStateOf(0) }
     // full screen: no status bar, no tab bar. Back leaves it, and a swipe sideways changes the tab.
     var fullScreen by rememberSaveable { mutableStateOf(false) }
+    val window = (LocalContext.current as? android.app.Activity)?.window
+    val maxRefresh = Performance.current.maxRefresh
+    LaunchedEffect(maxRefresh) {
+        val w = window ?: return@LaunchedEffect
+        @Suppress("DEPRECATION")
+        val display = w.windowManager.defaultDisplay
+        val best = display.supportedModes
+            .filter { it.physicalWidth == display.mode.physicalWidth && it.physicalHeight == display.mode.physicalHeight }
+            .maxByOrNull { it.refreshRate }
+        val params = w.attributes
+        // 0 lets the system choose again
+        params.preferredDisplayModeId = if (maxRefresh) best?.modeId ?: 0 else 0
+        w.attributes = params
+    }
     val landscape = isLandscape()
     // Portrait and landscape put the screen in different places. Movable content carries it across with everything
     // it remembers (open dialogs, film mode, a waiting file picker) instead of building a fresh one.

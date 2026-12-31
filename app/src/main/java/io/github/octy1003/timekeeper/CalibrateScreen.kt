@@ -129,9 +129,12 @@ fun CalibrateScreen(modifier: Modifier = Modifier) {
             ) {
                 Column(Modifier.width(clockWidth)) {
                     // row 1: the server (scrolls when it's too long) and its stratum
+                    if (!ViewSettings.scrolling) ServerPill(Modifier, rowHeight) { showServers = true }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        ServerPill(Modifier.weight(1f, fill = false), rowHeight) { showServers = true }
-                        Spacer(Modifier.width(12.dp))
+                        if (ViewSettings.scrolling) {
+                            ServerPill(Modifier.weight(1f, fill = false), rowHeight) { showServers = true }
+                            Spacer(Modifier.width(12.dp))
+                        }
                         Box(
                             Modifier.height(rowHeight).clip(RoundedCornerShape(12.dp)).clickable { showStratum = true },
                             contentAlignment = Alignment.Center,
@@ -173,7 +176,7 @@ fun CalibrateScreen(modifier: Modifier = Modifier) {
     if (showZones) ClockZoneDialog(onDismiss = { showZones = false })
     if (showStratum) StratumDialog(sample, onDismiss = { showStratum = false })
     if (showDetails) DetailsDialog(sample, onDismiss = { showDetails = false })
-    if (showFilm) {
+    if (showFilm && Performance.current.millis) {
         FilmDialog(
             errorNs = sample?.errorNs,
             syncedAtElapsedMs = sample?.measuredAtElapsedMs,
@@ -195,14 +198,17 @@ private fun ServerPill(modifier: Modifier, height: Dp, onClick: () -> Unit) {
     val padding = 14.dp
     BoxWithConstraints(
         modifier
-            .height(height)
+            // static: as tall as the name needs, wrapping if even the full row is too narrow
+            .then(if (ViewSettings.scrolling) Modifier.height(height) else Modifier.heightIn(min = height))
             .clip(RoundedCornerShape(50))
             .background(MaterialTheme.colorScheme.primary)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         val needed = textWidth + with(LocalDensity.current) { (padding * 2).roundToPx() }
-        if (needed <= constraints.maxWidth) {
+        if (!ViewSettings.scrolling) {
+            Text(host, style = style, modifier = Modifier.padding(horizontal = padding, vertical = 4.dp))
+        } else if (needed <= constraints.maxWidth) {
             Text(host, style = style, maxLines = 1, softWrap = false, modifier = Modifier.padding(horizontal = padding))
         } else {
             Text(

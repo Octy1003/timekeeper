@@ -1,5 +1,6 @@
 package io.github.octy1003.timekeeper
 
+import kotlinx.coroutines.delay
 import android.os.SystemClock
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -383,8 +384,11 @@ internal fun BigClock(
     nowMs: (Long) -> Long = { TimeSource.millisAtElapsed(it) },
 ) {
     var ms by remember { mutableLongStateOf(nowMs(SystemClock.elapsedRealtimeNanos())) }
-    LaunchedEffect(Unit) {
+    val millis = Performance.current.millis
+    LaunchedEffect(millis) {
         while (true) {
+            // without milliseconds one redraw per second is enough
+            if (!millis) delay(1000L - Math.floorMod(ms, 1000L))
             withFrameNanos { frameNs -> ms = nowMs(frameElapsedNs(frameNs)) }
         }
     }
@@ -402,7 +406,7 @@ internal fun BigClock(
             softWrap = false,
             modifier = Modifier.alignByBaseline(),
         )
-        Text(
+        if (millis) Text(
             String.format(Locale.ROOT, ".%03d", milli),
             fontSize = CalDims.Second,
             fontFamily = CalMono,

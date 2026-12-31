@@ -16,9 +16,13 @@ object ViewSettings {
         private set
     var showUtcCard by mutableStateOf(true)
         private set
-    /** How often the Calibrate stopwatch redraws, in ms. 0 means every frame. */
-    var dialRefreshMs by mutableIntStateOf(100)
+    /** How often the stopwatches redraw, in ms. 0 means every frame. Part of the performance preset. */
+    val dialRefreshMs: Int get() = Performance.current.dialMs
+    /** Appearance: static text instead of scrolling text, whatever the performance preset says. */
+    var staticText by mutableStateOf(false)
         private set
+    /** True when long text may scroll. */
+    val scrolling: Boolean get() = !staticText && Performance.current.scrolling
     /** While paused, the Calibrate screen shows the time since the last sync instead of the word "Paused". */
     var pausedShowsAge by mutableStateOf(false)
         private set
@@ -41,7 +45,8 @@ object ViewSettings {
         showMap = p.getBoolean("showMap", true)
         showUtcCard = p.getBoolean("showUtcCard", true)
         placeIndex = p.getInt("placeDisplay", PlaceDisplay.Dots.ordinal)
-        dialRefreshMs = p.getInt("dialRefreshMs", 100)
+        staticText = p.getBoolean("staticText", false)
+        Performance.init(context)
         pausedShowsAge = p.getBoolean("pausedShowsAge", false)
         devOptions = p.getBoolean("devOptions", false)
         showFps = p.getBoolean("showFps", false)
@@ -73,9 +78,9 @@ object ViewSettings {
         prefs?.edit()?.putBoolean("pausedShowsAge", value)?.apply()
     }
 
-    fun selectDialRefreshMs(value: Int) {
-        dialRefreshMs = value
-        prefs?.edit()?.putInt("dialRefreshMs", value)?.apply()
+    fun selectStaticText(value: Boolean) {
+        staticText = value
+        prefs?.edit()?.putBoolean("staticText", value)?.apply()
     }
 
     /** Hidden -> Dots -> Names -> Hidden... */
