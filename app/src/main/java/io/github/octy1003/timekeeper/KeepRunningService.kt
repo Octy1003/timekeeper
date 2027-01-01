@@ -55,6 +55,10 @@ class KeepRunningService : Service() {
             registerReceiver(ticks, filter)
             listening = true
         }
+        val kind = MeasureKind.entries.firstOrNull { it.key == intent?.getStringExtra(EXTRA_KIND) }
+        if (kind != null && intent?.action == ACTION_MEASURE) Measure.run(this, kind)
+        if (kind != null && intent?.action == ACTION_PAUSE) Measure.togglePause(this, kind)
+        Measure.scheduleAll(this)
         return START_STICKY
     }
 
@@ -92,7 +96,7 @@ object KeepRunning {
         val app = context.applicationContext
         val service = Intent(app, KeepRunningService::class.java)
         try {
-            if (isOn(app) || Notify.timezonesOn(app)) app.startForegroundService(service) else app.stopService(service)
+            if (isOn(app) || Notify.timezonesOn(app) || Measure.anyOn(app)) app.startForegroundService(service) else app.stopService(service)
         } catch (e: Exception) {
             // the system said no; the next time the app is opened tries again
         }

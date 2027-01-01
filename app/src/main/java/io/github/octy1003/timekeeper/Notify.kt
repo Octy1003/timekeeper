@@ -176,6 +176,18 @@ object Notify {
 /** Reminder alarms, the "Remind me later" button, and setting everything up again after a restart or update. */
 class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == ACTION_MEASURE) {
+            // the service does the work, so it isn't cut off after a few seconds
+            try {
+                context.startForegroundService(
+                    Intent(context, KeepRunningService::class.java).setAction(ACTION_MEASURE)
+                        .putExtra(EXTRA_KIND, intent.getStringExtra(EXTRA_KIND)),
+                )
+            } catch (e: Exception) {
+                // Android refused: opening the app sets the schedule going again
+            }
+            return
+        }
         DriftStore.init(context.applicationContext)
         val id = intent.getLongExtra(EXTRA_DEVICE, -1L)
         when (intent.action) {

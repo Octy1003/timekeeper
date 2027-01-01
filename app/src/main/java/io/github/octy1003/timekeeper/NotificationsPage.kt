@@ -1,6 +1,9 @@
 package io.github.octy1003.timekeeper
 
 import android.Manifest
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.material3.TextButton
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -58,6 +61,41 @@ fun NotificationsPage(modifier: Modifier, onBack: () -> Unit) {
                 }
             }
         }
+
+        MeasureKind.entries.forEach { kind ->
+            Title(kind.title)
+            Text("Measure every", color = mutedColor())
+            val every = remember(changed) { Measure.every(context, kind) }
+            Pills(listOf(0 to "Off", 10 to "10 min", 15 to "15 min", 30 to "30 min", 60 to "1 h", 180 to "3 h"), every) {
+                if (it > 0) askPermission()
+                Measure.setEvery(context, kind, it)
+                changed++
+            }
+            if (every > 0) {
+                if (kind == MeasureKind.Timemaster) {
+                    Text("A run ends after", color = mutedColor())
+                    val stop = remember(changed) { Measure.stopAfter(context) }
+                    Pills(listOf(5 to "5 answers", 10 to "10 answers", 20 to "20 answers", -30 to "30 s", -60 to "1 min", -180 to "3 min"), stop) {
+                        Measure.setStopAfter(context, it)
+                        changed++
+                    }
+                }
+                Text("Dismiss the result after", color = mutedColor())
+                val dismiss = remember(changed) { Measure.dismiss(context, kind) }
+                Pills(listOf(0 to "Never", 1 to "1 min", 5 to "5 min", 15 to "15 min"), dismiss) {
+                    Measure.setDismiss(context, kind, it)
+                    changed++
+                }
+            }
+        }
+        Text("Android delays timers to save battery. Letting Timekeeper skip battery optimisation keeps them closer to time.", color = mutedColor())
+        TextButton(onClick = {
+            try {
+                context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (e: Exception) {
+                // a phone without that screen: nothing to open
+            }
+        }) { Text("Open battery settings") }
 
         Title("Drift reminders")
         val others = DriftStore.devices.filter { !it.builtIn }
