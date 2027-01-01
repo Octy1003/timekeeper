@@ -16,6 +16,10 @@ import android.os.IBinder
  * measured in the background.
  */
 class KeepRunningService : Service() {
+    private companion object {
+        const val CHANNEL = "background"
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
