@@ -373,8 +373,7 @@ object Measure {
             val age = System.currentTimeMillis() - prefs(c).getLong("notify_${k.key}_shownAt", 0L)
             builder.setTimeoutAfter((dismiss(c, k) * 60_000L - age).coerceAtLeast(1_000L))
         }
-        Notify.group(c)
-        manager(c).notify(k.notificationId, builder.setGroup(Notify.GROUP).build())
+        manager(c).notify(k.notificationId, builder.build())
     }
 
     private fun grey(text: String) = SpannableString(text).apply { setSpan(ForegroundColorSpan(Color.GRAY), 0, length, 0) }

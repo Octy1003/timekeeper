@@ -70,7 +70,6 @@ class KeepRunningService : Service() {
     private val ticks = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             Notify.showTimezones(this@KeepRunningService, back())
-            Notify.tidy(this@KeepRunningService)
         }
     }
 

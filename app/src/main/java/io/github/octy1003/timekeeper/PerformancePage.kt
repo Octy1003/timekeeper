@@ -44,12 +44,9 @@ fun PerformancePage(modifier: Modifier, onBack: () -> Unit) {
         if (Performance.saverOn && Performance.activeName != Performance.selected) {
             Text("Battery saver is on: using “${Performance.activeName}” for now.", color = MaterialTheme.colorScheme.error)
         }
-        Heading("Preset")
         val names = (Performance.builtIn + Performance.saved).map { it.name }
         val shown = if (Performance.selected == Performance.CUSTOM) names + Performance.CUSTOM else names
-        shown.forEach { name ->
-            Choice(name, name == Performance.selected) { Performance.select(name) }
-        }
+        PickRow("Preset in use", shown.map { it to it }, Performance.selected) { Performance.select(it) }
         Row {
             if (Performance.selected == Performance.CUSTOM) TextButton(onClick = { naming = true }) { Text("Save as preset") }
             Performance.saved.firstOrNull { it.name == Performance.selected }?.let { preset ->
@@ -59,10 +56,10 @@ fun PerformancePage(modifier: Modifier, onBack: () -> Unit) {
 
         Heading("Settings")
         Toggle("Force maximum refresh rate", "", s.maxRefresh) { Performance.change(s.copy(maxRefresh = it)) }
-        Chips("Fastest request rate (one per…)", listOf(1000 to "1 s", 500 to "0.5 s", 250 to "0.25 s", 100 to "0.1 s", 0 to "Unlimited"), s.capMs) {
+        PickRow("Fastest request rate (one per…)", listOf(1000 to "1 s", 500 to "0.5 s", 250 to "0.25 s", 100 to "0.1 s", 0 to "Unlimited"), s.capMs) {
             Performance.change(s.copy(capMs = it))
         }
-        Chips("Stopwatch redraw", listOf(0 to "Frame", 100 to "0.1 s", 500 to "0.5 s", 1000 to "1 s", 5000 to "5 s"), s.dialMs) {
+        PickRow("Stopwatch redraw", listOf(0 to "Frame", 100 to "0.1 s", 500 to "0.5 s", 1000 to "1 s", 5000 to "5 s"), s.dialMs) {
             Performance.change(s.copy(dialMs = it))
         }
         Toggle(
@@ -78,8 +75,7 @@ fun PerformancePage(modifier: Modifier, onBack: () -> Unit) {
         KeepRunningSwitch()
 
         Heading("When battery saver is on")
-        Choice("Don’t switch", Performance.saverPreset.isEmpty()) { Performance.selectSaverPreset("") }
-        names.forEach { name -> Choice("Use “$name”", name == Performance.saverPreset) { Performance.selectSaverPreset(name) } }
+        PickRow("Use this preset", listOf("" to "Don’t switch") + names.map { it to it }, Performance.saverPreset) { Performance.selectSaverPreset(it) }
     }
 
     if (naming) {
@@ -139,17 +135,6 @@ private fun Heading(text: String) {
 }
 
 @Composable
-private fun Choice(label: String, selected: Boolean, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().selectable(selected = selected, onClick = onClick).padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RadioButton(selected = selected, onClick = null)
-        Text(label, modifier = Modifier.padding(start = 12.dp))
-    }
-}
-
-@Composable
 private fun Toggle(title: String, note: String, on: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
@@ -157,17 +142,5 @@ private fun Toggle(title: String, note: String, on: Boolean, enabled: Boolean = 
             if (note.isNotEmpty()) Text(note, fontSize = 12.sp, color = mutedColor())
         }
         Switch(checked = on, onCheckedChange = onChange, enabled = enabled)
-    }
-}
-
-@Composable
-private fun Chips(title: String, options: List<Pair<Int, String>>, value: Int, onPick: (Int) -> Unit) {
-    Column {
-        Text(title)
-        options.chunked(3).forEach { row ->
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.forEach { (v, label) -> ModePill(label, v == value, true, { onPick(v) }, Modifier.weight(1f)) }
-            }
-        }
     }
 }

@@ -21,33 +21,9 @@ private const val SNOOZE = "io.github.octy1003.timekeeper.SNOOZE"
 private const val EXTRA_DEVICE = "driftDevice"
 private const val TIMEZONES_ID = 2
 private const val REMINDER_BASE = 1000
-private const val SUMMARY_ID = 6
 
 /** The settings of the notifications, and putting them on screen. */
 object Notify {
-    /** One group for everything but the background notice, so that each keeps its own icon on the left. */
-    const val GROUP = "timekeeper"
-
-    /** The header the group needs. Experiment: a phone may still draw a group of one like a lone notification. */
-    fun group(c: Context) {
-        channel(c, "group", "Group header", NotificationManager.IMPORTANCE_LOW)
-        val summary = Notification.Builder(c, "group")
-            .setSmallIcon(R.drawable.ic_launcher_monochrome)
-            .setGroup(GROUP)
-            .setGroupSummary(true)
-            // only the notifications themselves may make a sound
-            .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
-            .setOnlyAlertOnce(true)
-            .build()
-        manager(c).notify(SUMMARY_ID, summary)
-    }
-
-    /** Takes the header down once nothing is left under it. */
-    fun tidy(c: Context) {
-        val ids = manager(c).activeNotifications.map { it.id }
-        if (SUMMARY_ID in ids && ids.none { it in 2..5 || it >= REMINDER_BASE }) manager(c).cancel(SUMMARY_ID)
-    }
-
     /** A timekeeper a reminder was tapped for; the screen opens it and sets this back to -1. */
     var openDevice by mutableLongStateOf(-1L)
 
@@ -141,9 +117,7 @@ object Notify {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
-            .setGroup(GROUP)
             .build()
-        group(c)
         manager(c).notify(TIMEZONES_ID, notification)
     }
 
@@ -197,11 +171,9 @@ object Notify {
             .setStyle(Notification.BigTextStyle().bigText("$first\n$second"))
             .setContentIntent(openApp(c, id))
             .setAutoCancel(true)
-            .setGroup(GROUP)
             .addAction(Notification.Action.Builder(null, "Record new data", openApp(c, id)).build())
             .addAction(Notification.Action.Builder(null, "Remind me later", alarm(c, SNOOZE, id)).build())
             .build()
-        group(c)
         manager(c).notify((REMINDER_BASE + id).toInt(), notification)
         prefs(c).edit().putLong("remindPosted_$id", System.currentTimeMillis()).putLong("remindSnooze_$id", 0L).apply()
         schedule(c, id)
