@@ -1,7 +1,6 @@
 package io.github.octy1003.timekeeper
 
-import android.text.SpannableString
-import android.text.style.TypefaceSpan
+import android.widget.RemoteViews
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Public
 import android.app.AlarmManager
@@ -102,13 +101,16 @@ object Notify {
         val abbrWidth = rows.maxOfOrNull { it.first.length } ?: 0
         val offsetWidth = rows.maxOfOrNull { it.second.length } ?: 0
         val lines = rows.map { "${it.first.padEnd(abbrWidth)} • ${it.second.padEnd(offsetWidth)} • ${it.third}" }
-        fun mono(text: String) = SpannableString(text).apply { setSpan(TypefaceSpan("monospace"), 0, length, 0) }
+        fun view(text: String) = RemoteViews(c.packageName, R.layout.notification_zones).apply { setTextViewText(R.id.zones, text) }
         channel(c, "timezones", "Timezones", NotificationManager.IMPORTANCE_LOW)
         val notification = Notification.Builder(c, "timezones")
             .setSmallIcon(notificationIcon(Icons.Filled.Public))
             .setContentTitle("Timezones")
-            .setContentText(mono(lines.firstOrNull() ?: "No zones chosen"))
-            .setStyle(Notification.BigTextStyle().bigText(mono(lines.joinToString("\n").ifEmpty { "No zones chosen" })))
+            .setContentText(lines.firstOrNull() ?: "No zones chosen")
+            // closed it shows the first zone, opened all of them
+            .setCustomContentView(view(lines.firstOrNull() ?: "No zones chosen"))
+            .setCustomBigContentView(view(lines.joinToString("\n").ifEmpty { "No zones chosen" }))
+            .setStyle(Notification.DecoratedCustomViewStyle())
             .setLargeIcon(largeNotificationIcon(Icons.Filled.Public))
             .setContentIntent(openApp(c, -1L))
             .setDeleteIntent(back)
