@@ -1,5 +1,8 @@
 package io.github.octy1003.timekeeper
 
+import android.graphics.Color
+import android.text.SpannableString
+import android.text.style.ForegroundColorSpan
 import android.provider.Settings
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Speed
@@ -67,6 +70,15 @@ object Measure {
         prefs(c).edit().putString("notify_drift_source", source.key).apply()
     }
 
+    /** The server list a Timemaster run asks; -1 follows the Timemaster tab. */
+    fun listId(c: Context): Long = prefs(c).getLong("notify_tm_list", -1L)
+
+    fun setListId(c: Context, id: Long) {
+        prefs(c).edit().putLong("notify_tm_list", id).apply()
+    }
+
+    private var ticking: Job? = null
+
     fun anyOn(c: Context): Boolean = MeasureKind.entries.any { every(c, it) > 0 }
 
     fun setEvery(c: Context, k: MeasureKind, minutes: Int) {
@@ -102,20 +114,22 @@ object Measure {
         if (now) {
             running.remove(k)?.cancel()
             alarms(c).cancel(alarm(c, k))
-            show(c, k, "Paused", "Tap Resume to measure again")
+            render(c, k)
         } else {
-            run(c, k)
+            run(c, k, true)
         }
     }
 
     /** One measurement, keeping the processor awake until it is done. */
-    fun run(c: Context, k: MeasureKind) {
+    fun run(c: Context, k: MeasureKind, manual: Boolean = false) {
         val app = c.applicationContext
-        if (every(app, k) <= 0 || running[k] != null) return
+        if (every(app, k) <= 0 || running[k] != null || (!manual && paused(app, k))) return
         ClockZone.init(app)
         Calibrator.init(app)
         Timemaster.init(app)
         DriftStore.init(app)
+        // a tap while the server is resting does nothing: no queue
+        if (manual && cooldown(app, k) > 0) return
         val power = app.getSystemService(Context.POWER_SERVICE) as PowerManager
         val lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "timekeeper:${k.key}")
         lock.acquire(5 * 60_000L)
@@ -129,11 +143,39 @@ object Measure {
             } finally {
                 if (lock.isHeld) lock.release()
                 running.remove(k)
+                if (every(app, k) > 0) render(app, k)
                 if (every(app, k) > 0 && !paused(app, k)) {
                     prefs(app).edit().putLong("notify_${k.key}_next", System.currentTimeMillis() + every(app, k) * 60_000L).apply()
                     scheduleAll(app)
                 }
+                countDown(app)
             }
+        }
+        // shows "currently measuring" while the run is on
+        render(app, k)
+    }
+
+    /** Seconds until the server behind [k]'s button may be asked again. */
+    private fun cooldown(c: Context, k: MeasureKind): Int {
+        val single = k == MeasureKind.Calibrate || (k == MeasureKind.Drift && driftSource(c) == DriftSource.Calibrate)
+        if (!single) return 0
+        val last = NtpGate.lastAsked(Calibrator.server) ?: return 0
+        return ((last + NtpGate.MIN_GAP_MS - SystemClock.elapsedRealtime() + 999L) / 1000L).toInt().coerceAtLeast(0)
+    }
+
+    /** Redraws the buttons once a second while one of them is counting down. */
+    private fun countDown(c: Context) {
+        ticking?.cancel()
+        ticking = scope.launch {
+            do {
+                delay(1000L)
+                val shown = manager(c).activeNotifications.map { it.id }
+                var waiting = false
+                MeasureKind.entries.filter { it != MeasureKind.Timemaster && it.notificationId in shown && running[it] == null }.forEach {
+                    if (cooldown(c, it) > 0) waiting = true
+                    render(c, it)
+                }
+            } while (waiting)
         }
     }
 
@@ -168,13 +210,14 @@ object Measure {
         if (r == null) {
             show(c, MeasureKind.Calibrate, "No answer", host)
         } else {
-            show(c, MeasureKind.Calibrate, headline(r.offsetNs, r.errorNs), "$host (Str. ${r.stratum}) • ${delta(r.offsetNs)}")
+            show(c, MeasureKind.Calibrate, headline(r.offsetNs, r.errorNs, r.measuredAtElapsedMs), "$host (Str. ${r.stratum}) • ${delta(r.offsetNs)}")
         }
         return r
     }
 
     private suspend fun timemaster(c: Context, notify: Boolean = true): Combined? {
-        val hosts = Timemaster.enabledServers.map { it.host }.filter { !NtpGate.isRefused(it) }
+        val list = ServerLists.lists.firstOrNull { it.id == listId(c) }
+        val hosts = (list?.hosts?.toList() ?: Timemaster.enabledServers.map { it.host }).filter { !NtpGate.isRefused(it) }
         val stop = stopAfter(c)
         val wanted = if (stop > 0) minOf(stop, hosts.size) else Int.MAX_VALUE
         val deadline = SystemClock.elapsedRealtime() + if (stop < 0) -stop * 1000L else 180_000L
@@ -197,13 +240,13 @@ object Measure {
             }
             jobs.forEach { it.join() }
         }
-        val result = Estimator.combine(answers.values.toList())
-        val second = "${hosts.size} servers (${answers.size} responses)"
+        val result = Timemaster.estimate(answers.values.toList())
+        val second = if (stop > 0) "${answers.size} responses/run" else "${-stop} s/run (${answers.size} responses)"
         if (!notify) return result
         if (result == null) {
-            show(c, MeasureKind.Timemaster, "No answer", second)
+            show(c, MeasureKind.Timemaster, if (answers.isEmpty()) "No answer" else "The filters left nothing", second)
         } else {
-            show(c, MeasureKind.Timemaster, headline(result.offsetNs, result.errorNs), "$second • ${delta(result.offsetNs)}")
+            show(c, MeasureKind.Timemaster, headline(result.offsetNs, result.errorNs, answers.values.maxOf { it.measuredAtElapsedMs }), "$second • ${delta(result.offsetNs)}")
         }
         return result
     }
@@ -249,24 +292,36 @@ object Measure {
     }
 
     /** The corrected time of the measurement and its error: 14:35:05 ± 12 ms */
-    private fun headline(offsetNs: Long, errorNs: Long): String {
-        val at = Instant.ofEpochMilli(System.currentTimeMillis() + offsetNs / 1_000_000L).atZone(ClockZone.zone())
+    private fun headline(offsetNs: Long, errorNs: Long, measuredAtElapsedMs: Long): String {
+        val age = SystemClock.elapsedRealtime() - measuredAtElapsedMs
+        val at = Instant.ofEpochMilli(System.currentTimeMillis() - age + offsetNs / 1_000_000L).atZone(ClockZone.zone())
         return String.format(Locale.ROOT, "%02d:%02d:%02d ± %.0f ms", at.hour, at.minute, at.second, errorNs / 1e6)
     }
 
     /** Phone minus server, like everywhere in the app. */
     private fun delta(offsetNs: Long): String = String.format(Locale.ROOT, "%+.0f ms", -offsetNs / 1e6)
 
-    private fun button(c: Context, k: MeasureKind, action: String, label: String): Notification.Action {
+    private fun button(c: Context, k: MeasureKind, action: String, label: CharSequence): Notification.Action {
         val intent = PendingIntent.getService(
             c, k.notificationId * 10 + if (action == ACTION_PAUSE) 1 else 0,
-            Intent(c, KeepRunningService::class.java).setAction(action).putExtra(EXTRA_KIND, k.key),
+            Intent(c, KeepRunningService::class.java).setAction(action).putExtra(EXTRA_KIND, k.key).putExtra("manual", true),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return Notification.Action.Builder(null, label, intent).build()
     }
 
     private fun show(c: Context, k: MeasureKind, first: String, second: String) {
+        prefs(c).edit().putString("notify_${k.key}_first", first).putString("notify_${k.key}_second", second)
+            .putLong("notify_${k.key}_shownAt", System.currentTimeMillis()).apply()
+        render(c, k)
+    }
+
+    /** Puts up [k]'s last result with the buttons that fit what is going on now. */
+    private fun render(c: Context, k: MeasureKind) {
+        val busy = running[k] != null
+        val result = prefs(c).getString("notify_${k.key}_first", null) ?: "No result yet"
+        val first = if (k == MeasureKind.Timemaster && busy) "$result • currently measuring" else result
+        val second = prefs(c).getString("notify_${k.key}_second", null) ?: ""
         DriftStore.init(c.applicationContext)
         val isPaused = paused(c, k)
         manager(c).createNotificationChannel(NotificationChannel("measurements", "Measurements", NotificationManager.IMPORTANCE_LOW))
@@ -293,12 +348,35 @@ object Measure {
             .setStyle(Notification.BigTextStyle().bigText("$first\n$second"))
             .setContentIntent(open)
             .setOnlyAlertOnce(true)
-        if (!isPaused) builder.addAction(button(c, k, ACTION_MEASURE, if (k == MeasureKind.Timemaster) "New run" else "New measurement"))
+        val wait = cooldown(c, k)
+        val idle = if (k == MeasureKind.Timemaster) "New run" else "New measurement"
+        // notification buttons can't be switched off; grey text shows on some phones, the words on all
+        val label: CharSequence = when {
+            busy -> grey("Measuring…")
+            wait > 0 -> grey("$idle ($wait s)")
+            else -> idle
+        }
+        builder.setLargeIcon(
+            largeNotificationIcon(
+                when (k) {
+                    MeasureKind.Calibrate -> Icons.Filled.Speed
+                    MeasureKind.Timemaster -> Icons.Filled.Dns
+                    MeasureKind.Drift -> iconFor(DriftStore.devices.firstOrNull { it.builtIn }?.icon ?: "")
+                },
+            ),
+        )
+        builder.addAction(button(c, k, ACTION_MEASURE, label))
         builder.addAction(button(c, k, ACTION_PAUSE, if (isPaused) "Resume" else "Pause"))
         // a paused one stays, or there would be nothing left to resume it with
-        if (!isPaused && dismiss(c, k) > 0) builder.setTimeoutAfter(dismiss(c, k) * 60_000L)
+        // redrawing must not restart the countdown to dismissal
+        if (!isPaused && !busy && dismiss(c, k) > 0) {
+            val age = System.currentTimeMillis() - prefs(c).getLong("notify_${k.key}_shownAt", 0L)
+            builder.setTimeoutAfter((dismiss(c, k) * 60_000L - age).coerceAtLeast(1_000L))
+        }
         manager(c).notify(k.notificationId, builder.build())
     }
+
+    private fun grey(text: String) = SpannableString(text).apply { setSpan(ForegroundColorSpan(Color.GRAY), 0, length, 0) }
 
     fun label(minutes: Int): String = if (minutes < 60) "$minutes min" else "${minutes / 60} h"
 }

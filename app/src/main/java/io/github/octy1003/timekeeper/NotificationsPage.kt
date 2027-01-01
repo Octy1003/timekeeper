@@ -35,6 +35,7 @@ fun NotificationsPage(modifier: Modifier, onBack: () -> Unit) {
     val context = LocalContext.current
     // bumped after every change, so the page reads the saved settings again
     var changed by remember { mutableIntStateOf(0) }
+    remember { Timemaster.init(context) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { changed++ }
     fun askPermission() {
         if (Build.VERSION.SDK_INT >= 33) ask.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -84,6 +85,12 @@ fun NotificationsPage(modifier: Modifier, onBack: () -> Unit) {
                     }
                 }
                 if (kind == MeasureKind.Timemaster) {
+                    Text("Server list", color = mutedColor())
+                    val list = remember(changed) { Measure.listId(context) }
+                    Pills(listOf(-1 to "As the tab") + ServerLists.lists.map { it.id.toInt() to it.name }, list.toInt()) {
+                        Measure.setListId(context, it.toLong())
+                        changed++
+                    }
                     Text("A run ends after", color = mutedColor())
                     val stop = remember(changed) { Measure.stopAfter(context) }
                     Pills(listOf(5 to "5 answers", 10 to "10 answers", 20 to "20 answers", -30 to "30 s", -60 to "1 min", -180 to "3 min"), stop) {

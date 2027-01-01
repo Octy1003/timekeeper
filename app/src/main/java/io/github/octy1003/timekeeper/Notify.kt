@@ -1,5 +1,7 @@
 package io.github.octy1003.timekeeper
 
+import android.text.SpannableString
+import android.text.style.TypefaceSpan
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Public
 import android.app.AlarmManager
@@ -88,20 +90,26 @@ object Notify {
         ZoneStore.init(c.applicationContext)
         val hidden = hiddenZones(c)
         val now: Instant = TimeSource.now()
-        val lines = ZoneStore.zones.filter { it.zoneId.id !in hidden }.map { def ->
+        val rows = ZoneStore.zones.filter { it.zoneId.id !in hidden }.map { def ->
             val rules = def.zoneId.rules
             val summer = def.dstAbbr != null && rules.isDaylightSavings(now)
             val offset = if (def.dstAbbr == null) rules.getStandardOffset(now) else rules.getOffset(now)
             val local = now.atOffset(offset)
             val abbr = if (summer) def.dstAbbr else def.stdAbbr
-            "$abbr • ${formatOffset(offset)} • " + "%d:%02d".format(local.hour, local.minute)
+            Triple(abbr.toString(), formatOffset(offset), "%02d:%02d".format(local.hour, local.minute))
         }
+        // padded and in a monospace font, so the columns line up
+        val abbrWidth = rows.maxOfOrNull { it.first.length } ?: 0
+        val offsetWidth = rows.maxOfOrNull { it.second.length } ?: 0
+        val lines = rows.map { "${it.first.padEnd(abbrWidth)} • ${it.second.padEnd(offsetWidth)} • ${it.third}" }
+        fun mono(text: String) = SpannableString(text).apply { setSpan(TypefaceSpan("monospace"), 0, length, 0) }
         channel(c, "timezones", "Timezones", NotificationManager.IMPORTANCE_LOW)
         val notification = Notification.Builder(c, "timezones")
             .setSmallIcon(notificationIcon(Icons.Filled.Public))
             .setContentTitle("Timezones")
-            .setContentText(lines.firstOrNull() ?: "No zones chosen")
-            .setStyle(Notification.BigTextStyle().bigText(lines.joinToString("\n").ifEmpty { "No zones chosen" }))
+            .setContentText(mono(lines.firstOrNull() ?: "No zones chosen"))
+            .setStyle(Notification.BigTextStyle().bigText(mono(lines.joinToString("\n").ifEmpty { "No zones chosen" })))
+            .setLargeIcon(largeNotificationIcon(Icons.Filled.Public))
             .setContentIntent(openApp(c, -1L))
             .setDeleteIntent(back)
             .setOngoing(true)
@@ -155,6 +163,7 @@ object Notify {
         channel(c, "reminders", "Drift reminders", NotificationManager.IMPORTANCE_DEFAULT)
         val notification = Notification.Builder(c, "reminders")
             .setSmallIcon(notificationIcon(iconFor(device.icon)))
+            .setLargeIcon(largeNotificationIcon(iconFor(device.icon)))
             .setContentTitle("Drift (${device.name}, $every)")
             .setContentText(first)
             .setStyle(Notification.BigTextStyle().bigText("$first\n$second"))

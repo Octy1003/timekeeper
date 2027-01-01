@@ -802,6 +802,17 @@ object Timemaster {
         return pass to fail
     }
 
+    /** One set of answers judged exactly as on the tab: moved to now, then the tab's filters, then the formula. */
+    fun estimate(samples: List<NtpSample>): Combined? {
+        val nowElapsedNs = SystemClock.elapsedRealtimeNanos()
+        val nowWallNs = TimeSource.phoneWallNs()
+        val moved = samples.map { s ->
+            val ageNs = (nowElapsedNs - s.t1ElapsedNs).coerceAtLeast(0L)
+            s.copy(offsetNs = s.serverMinusBootNs + nowElapsedNs - nowWallNs, errorNs = s.errorNs + ageNs / 20_000L)
+        }
+        return Estimator.combine(applyFilters(moved).first, useMajority)
+    }
+
     private fun publish() {
         if (held) return // the film view is open: the numbers and the clock stay put until it closes
         val c = combined

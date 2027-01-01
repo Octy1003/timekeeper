@@ -56,7 +56,7 @@ class KeepRunningService : Service() {
             listening = true
         }
         val kind = MeasureKind.entries.firstOrNull { it.key == intent?.getStringExtra(EXTRA_KIND) }
-        if (kind != null && intent?.action == ACTION_MEASURE) Measure.run(this, kind)
+        if (kind != null && intent?.action == ACTION_MEASURE) Measure.run(this, kind, intent.getBooleanExtra("manual", false))
         if (kind != null && intent?.action == ACTION_PAUSE) Measure.togglePause(this, kind)
         Measure.scheduleAll(this)
         return START_STICKY
