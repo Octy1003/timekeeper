@@ -1,5 +1,6 @@
 package io.github.octy1003.timekeeper
 
+import android.content.Intent
 import androidx.compose.runtime.movableContentOf
 import android.os.Bundle
 import android.app.Activity
@@ -84,6 +85,8 @@ class MainActivity : ComponentActivity() {
         DriftStore.init(applicationContext)
         RebootLog.init(applicationContext)
         KeepRunning.apply(applicationContext)
+        Notify.scheduleAll(applicationContext)
+        if (savedInstanceState == null) Notify.takeIntent(intent)
         setContent { ClockTheme { App() } }
     }
 
@@ -97,7 +100,14 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         Calibrator.setAppVisible(false)
         Timemaster.setAppVisible(false)
+        // new readings move the reminders
+        Notify.scheduleAll(applicationContext)
         super.onStop()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        Notify.takeIntent(intent)
     }
 }
 
@@ -108,7 +118,7 @@ private val Tabs = listOf(
     Tab("Calibrate", Icons.Filled.Speed),
     Tab("Timemaster", Icons.Filled.Dns),
     Tab("Drift", Icons.Filled.Timeline),
-    Tab("About", Icons.Filled.Info),
+    Tab("Others", Icons.Filled.Info),
 )
 
 @Composable
@@ -129,6 +139,14 @@ private fun App() {
         // 0 lets the system choose again
         params.preferredDisplayModeId = if (maxRefresh) best?.modeId ?: 0 else 0
         w.attributes = params
+    }
+    val requested = Notify.openDevice
+    LaunchedEffect(requested) {
+        if (requested >= 0L) {
+            DriftStore.open(requested)
+            selected = 3
+            Notify.openDevice = -1L
+        }
     }
     val landscape = isLandscape()
     // Portrait and landscape put the screen in different places. Movable content carries it across with everything

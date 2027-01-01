@@ -72,6 +72,7 @@ private const val PageValues = 2
 private const val PageCredits = 3
 private const val PageDev = 4
 private const val PagePerformance = 5
+private const val PageNotifications = 6
 
 @Composable
 fun AboutScreen(modifier: Modifier = Modifier) {
@@ -84,6 +85,7 @@ fun AboutScreen(modifier: Modifier = Modifier) {
     when (page) {
         PageAppearance -> AppearancePage(modifier, onBack = { page = PageHome })
         PagePerformance -> PerformancePage(modifier) { page = PageHome }
+        PageNotifications -> NotificationsPage(modifier) { page = PageHome }
         PageValues ->
             if (listId >= 0L) ServerListPage(listId, modifier, onBack = { listId = -1L })
             else CustomValuesPage(modifier, onBack = { page = PageHome }, onOpenList = { listId = it })
@@ -94,6 +96,7 @@ fun AboutScreen(modifier: Modifier = Modifier) {
             onAppearance = { page = PageAppearance },
             onValues = { page = PageValues },
             onPerformance = { page = PagePerformance },
+            onNotifications = { page = PageNotifications },
             onCredits = { page = PageCredits },
             onDev = { page = PageDev },
         )
@@ -101,7 +104,7 @@ fun AboutScreen(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun AboutHome(modifier: Modifier, onAppearance: () -> Unit, onValues: () -> Unit, onPerformance: () -> Unit, onCredits: () -> Unit, onDev: () -> Unit) {
+private fun AboutHome(modifier: Modifier, onAppearance: () -> Unit, onValues: () -> Unit, onPerformance: () -> Unit, onNotifications: () -> Unit, onCredits: () -> Unit, onDev: () -> Unit) {
     val context = LocalContext.current
     val version = remember { appVersion(context) }
     // like Android's build number: tap the version 7 times to switch on the developer options
@@ -162,6 +165,7 @@ private fun AboutHome(modifier: Modifier, onAppearance: () -> Unit, onValues: ()
         }
         Spacer(Modifier.height(8.dp))
         MenuRow("Appearance", "Colors, background and which parts of the screen to show", onAppearance)
+        MenuRow("Notifications", "Timezones and reminders", onNotifications)
         MenuRow("Performance", "Presets for speed or battery life", onPerformance)
         MenuRow("Custom values", "Your places, and your lists of time servers", onValues)
         MenuRow("Credits and licences", "Who made Timekeeper, and what it is built with", onCredits)

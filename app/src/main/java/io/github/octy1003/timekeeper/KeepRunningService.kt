@@ -5,6 +5,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -35,6 +37,7 @@ class KeepRunningService : Service() {
             .setContentTitle("Timekeeper")
             .setContentText("Running in the background")
             .setContentIntent(open)
+            .setDeleteIntent(back())
             .setOngoing(true)
             .build()
         if (Build.VERSION.SDK_INT >= 34) {
@@ -42,7 +45,34 @@ class KeepRunningService : Service() {
         } else {
             startForeground(1, notification)
         }
+        Notify.showTimezones(this, back())
+        if (!listening) {
+            // a tick each minute while the screen is on, and once when it wakes: nobody sees it in between
+            val filter = IntentFilter(Intent.ACTION_TIME_TICK)
+            filter.addAction(Intent.ACTION_SCREEN_ON)
+            filter.addAction(Intent.ACTION_TIME_CHANGED)
+            filter.addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            registerReceiver(ticks, filter)
+            listening = true
+        }
         return START_STICKY
+    }
+
+    /** Starts the service again, which puts a swiped away notification back. */
+    private fun back(): PendingIntent =
+        PendingIntent.getService(this, 1, Intent(this, KeepRunningService::class.java), PendingIntent.FLAG_IMMUTABLE)
+
+    private var listening = false
+    private val ticks = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            Notify.showTimezones(this@KeepRunningService, back())
+        }
+    }
+
+    override fun onDestroy() {
+        if (listening) unregisterReceiver(ticks)
+        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(2)
+        super.onDestroy()
     }
 }
 
@@ -62,7 +92,7 @@ object KeepRunning {
         val app = context.applicationContext
         val service = Intent(app, KeepRunningService::class.java)
         try {
-            if (isOn(app)) app.startForegroundService(service) else app.stopService(service)
+            if (isOn(app) || Notify.timezonesOn(app)) app.startForegroundService(service) else app.stopService(service)
         } catch (e: Exception) {
             // the system said no; the next time the app is opened tries again
         }
