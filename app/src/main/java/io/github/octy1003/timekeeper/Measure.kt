@@ -1,5 +1,9 @@
 package io.github.octy1003.timekeeper
 
+import android.provider.Settings
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Dns
 import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -27,6 +31,7 @@ const val EXTRA_KIND = "kind"
 enum class MeasureKind(val key: String, val title: String, val notificationId: Int) {
     Calibrate("cal", "Calibrate", 3),
     Timemaster("tm", "Timemaster", 4),
+    Drift("drift", "Drift", 5),
 }
 
 object Measure {
@@ -54,6 +59,13 @@ object Measure {
     }
 
     private fun paused(c: Context, k: MeasureKind) = prefs(c).getBoolean("notify_${k.key}_paused", false)
+
+    /** What a scheduled reading of this phone is measured with. */
+    fun driftSource(c: Context): DriftSource = DriftSource.fromKey(prefs(c).getString("notify_drift_source", "calibrate"))
+
+    fun setDriftSource(c: Context, source: DriftSource) {
+        prefs(c).edit().putString("notify_drift_source", source.key).apply()
+    }
 
     fun anyOn(c: Context): Boolean = MeasureKind.entries.any { every(c, it) > 0 }
 
@@ -103,12 +115,17 @@ object Measure {
         ClockZone.init(app)
         Calibrator.init(app)
         Timemaster.init(app)
+        DriftStore.init(app)
         val power = app.getSystemService(Context.POWER_SERVICE) as PowerManager
         val lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "timekeeper:${k.key}")
         lock.acquire(5 * 60_000L)
         running[k] = scope.launch {
             try {
-                if (k == MeasureKind.Calibrate) calibrate(app) else timemaster(app)
+                when (k) {
+                    MeasureKind.Calibrate -> calibrate(app)
+                    MeasureKind.Timemaster -> timemaster(app)
+                    MeasureKind.Drift -> drift(app)
+                }
             } finally {
                 if (lock.isHeld) lock.release()
                 running.remove(k)
@@ -144,17 +161,19 @@ object Measure {
         }
     }
 
-    private suspend fun calibrate(c: Context) {
+    private suspend fun calibrate(c: Context, notify: Boolean = true): NtpSample? {
         val host = Calibrator.server
         val r = ask(host)
+        if (!notify) return r
         if (r == null) {
             show(c, MeasureKind.Calibrate, "No answer", host)
         } else {
             show(c, MeasureKind.Calibrate, headline(r.offsetNs, r.errorNs), "$host (Str. ${r.stratum}) • ${delta(r.offsetNs)}")
         }
+        return r
     }
 
-    private suspend fun timemaster(c: Context) {
+    private suspend fun timemaster(c: Context, notify: Boolean = true): Combined? {
         val hosts = Timemaster.enabledServers.map { it.host }.filter { !NtpGate.isRefused(it) }
         val stop = stopAfter(c)
         val wanted = if (stop > 0) minOf(stop, hosts.size) else Int.MAX_VALUE
@@ -180,11 +199,53 @@ object Measure {
         }
         val result = Estimator.combine(answers.values.toList())
         val second = "${hosts.size} servers (${answers.size} responses)"
+        if (!notify) return result
         if (result == null) {
             show(c, MeasureKind.Timemaster, "No answer", second)
         } else {
             show(c, MeasureKind.Timemaster, headline(result.offsetNs, result.errorNs), "$second • ${delta(result.offsetNs)}")
         }
+        return result
+    }
+
+    /** Measures this phone, saves the reading in its drift log and says so. */
+    private suspend fun drift(c: Context) {
+        val source = driftSource(c)
+        val offset: Long
+        val error: Long
+        // the source's own notification is updated too, if that one is switched on
+        if (source == DriftSource.Timemaster) {
+            val r = timemaster(c, every(c, MeasureKind.Timemaster) > 0)
+            if (r == null) return show(c, MeasureKind.Drift, "No answer", "Nothing was saved")
+            offset = r.offsetNs
+            error = r.errorNs
+        } else {
+            val r = calibrate(c, every(c, MeasureKind.Calibrate) > 0)
+            if (r == null) return show(c, MeasureKind.Drift, "No answer", "Nothing was saved")
+            offset = r.offsetNs
+            error = r.errorNs
+        }
+        val phone = DriftStore.devices.firstOrNull { it.builtIn } ?: return
+        val auto = Settings.Global.getInt(c.contentResolver, Settings.Global.AUTO_TIME, 0) == 1
+        DriftStore.saveEntry(
+            DriftEntry(
+                id = 0L,
+                deviceId = phone.id,
+                atMs = System.currentTimeMillis() + offset / 1_000_000L,
+                deltaMs = -offset / 1e6,
+                errorMs = error / 1e6,
+                source = source,
+                calibrated = false,
+                notes = "Saved automatically" + if (auto) " (automatic time was on)" else "",
+            ),
+        )
+        val sorted = DriftStore.entries.filter { it.deviceId == phone.id && !it.ignored }.sortedBy { it.atMs }
+        val rate = DriftMath.latestFit(sorted)?.let { String.format(Locale.ROOT, " • %+.0f ms/day", it.slopeMsPerDay) } ?: ""
+        show(
+            c, MeasureKind.Drift,
+            String.format(Locale.ROOT, "(%+.3f ± %.3f) ms", -offset / 1e6, error / 1e6),
+            "${source.label} (${label(every(c, MeasureKind.Drift))})$rate • ${sorted.size} points",
+        )
     }
 
     /** The corrected time of the measurement and its error: 14:35:05 ± 12 ms */
@@ -206,6 +267,7 @@ object Measure {
     }
 
     private fun show(c: Context, k: MeasureKind, first: String, second: String) {
+        DriftStore.init(c.applicationContext)
         val isPaused = paused(c, k)
         manager(c).createNotificationChannel(NotificationChannel("measurements", "Measurements", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(
@@ -214,13 +276,24 @@ object Measure {
             PendingIntent.FLAG_IMMUTABLE,
         )
         val builder = Notification.Builder(c, "measurements")
-            .setSmallIcon(if (k == MeasureKind.Calibrate) R.drawable.ic_stat_speed else R.drawable.ic_stat_servers)
-            .setContentTitle("${k.title} (${if (isPaused) "paused" else label(every(c, k))})")
+            .setSmallIcon(
+                notificationIcon(
+                    when (k) {
+                        MeasureKind.Calibrate -> Icons.Filled.Speed
+                        MeasureKind.Timemaster -> Icons.Filled.Dns
+                        MeasureKind.Drift -> iconFor(DriftStore.devices.firstOrNull { it.builtIn }?.icon ?: "")
+                    },
+                ),
+            )
+            .setContentTitle(
+                (if (k == MeasureKind.Drift) "Drift (${DriftStore.devices.firstOrNull { it.builtIn }?.name ?: "This device"}, " else "${k.title} (") +
+                    "${if (isPaused) "paused" else label(every(c, k))})",
+            )
             .setContentText(first)
             .setStyle(Notification.BigTextStyle().bigText("$first\n$second"))
             .setContentIntent(open)
             .setOnlyAlertOnce(true)
-        if (!isPaused) builder.addAction(button(c, k, ACTION_MEASURE, if (k == MeasureKind.Calibrate) "New measurement" else "New run"))
+        if (!isPaused) builder.addAction(button(c, k, ACTION_MEASURE, if (k == MeasureKind.Timemaster) "New run" else "New measurement"))
         builder.addAction(button(c, k, ACTION_PAUSE, if (isPaused) "Resume" else "Pause"))
         // a paused one stays, or there would be nothing left to resume it with
         if (!isPaused && dismiss(c, k) > 0) builder.setTimeoutAfter(dismiss(c, k) * 60_000L)

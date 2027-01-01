@@ -1,5 +1,7 @@
 package io.github.octy1003.timekeeper
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Public
 import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -96,7 +98,7 @@ object Notify {
         }
         channel(c, "timezones", "Timezones", NotificationManager.IMPORTANCE_LOW)
         val notification = Notification.Builder(c, "timezones")
-            .setSmallIcon(R.drawable.ic_stat_globe)
+            .setSmallIcon(notificationIcon(Icons.Filled.Public))
             .setContentTitle("Timezones")
             .setContentText(lines.firstOrNull() ?: "No zones chosen")
             .setStyle(Notification.BigTextStyle().bigText(lines.joinToString("\n").ifEmpty { "No zones chosen" }))
@@ -152,7 +154,7 @@ object Notify {
         val every = if (hours < 24) "$hours h" else if (hours == 24) "1 day" else "${hours / 24} days"
         channel(c, "reminders", "Drift reminders", NotificationManager.IMPORTANCE_DEFAULT)
         val notification = Notification.Builder(c, "reminders")
-            .setSmallIcon(R.drawable.ic_stat_clock)
+            .setSmallIcon(notificationIcon(iconFor(device.icon)))
             .setContentTitle("Drift (${device.name}, $every)")
             .setContentText(first)
             .setStyle(Notification.BigTextStyle().bigText("$first\n$second"))

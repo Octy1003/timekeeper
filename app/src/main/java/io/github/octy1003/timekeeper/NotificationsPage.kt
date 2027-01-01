@@ -63,15 +63,26 @@ fun NotificationsPage(modifier: Modifier, onBack: () -> Unit) {
         }
 
         MeasureKind.entries.forEach { kind ->
-            Title(kind.title)
+            Title(if (kind == MeasureKind.Drift) "Drift (this device)" else kind.title)
             Text("Measure every", color = mutedColor())
             val every = remember(changed) { Measure.every(context, kind) }
-            Pills(listOf(0 to "Off", 10 to "10 min", 15 to "15 min", 30 to "30 min", 60 to "1 h", 180 to "3 h"), every) {
+            val choices = listOf(0 to "Off", 10 to "10 min", 15 to "15 min", 30 to "30 min", 60 to "1 h", 180 to "3 h") +
+                // a saved log doesn't need a reading every few minutes
+                if (kind == MeasureKind.Drift) listOf(360 to "6 h", 720 to "12 h", 1440 to "24 h") else emptyList()
+            Pills(choices, every) {
                 if (it > 0) askPermission()
                 Measure.setEvery(context, kind, it)
                 changed++
             }
             if (every > 0) {
+                if (kind == MeasureKind.Drift) {
+                    Text("Measure with (each reading is saved in the drift log)", color = mutedColor())
+                    val source = remember(changed) { Measure.driftSource(context) }
+                    Pills(listOf(0 to "Calibrate", 1 to "Timemaster"), if (source == DriftSource.Timemaster) 1 else 0) {
+                        Measure.setDriftSource(context, if (it == 1) DriftSource.Timemaster else DriftSource.Calibrate)
+                        changed++
+                    }
+                }
                 if (kind == MeasureKind.Timemaster) {
                     Text("A run ends after", color = mutedColor())
                     val stop = remember(changed) { Measure.stopAfter(context) }
